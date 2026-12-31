@@ -1,0 +1,6 @@
+{
+  "name": "GaliMart",
+  "description": "Connect with nearby registered kirana shops, browse each store's stocked staples, place Cash on Delivery orders, review missing-item updates, and track delivery status to closure.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

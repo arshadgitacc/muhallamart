@@ -1,0 +1,271 @@
+-- Purchoony Supabase Schema (Cash on Delivery Kirana App)
+create extension if not exists "pgcrypto";
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  role text not null check (role in ('customer', 'shopkeeper')) default 'customer',
+  full_name text not null,
+  phone text not null unique,
+  area_colony text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.addresses (
+  id uuid primary key default gen_random_uuid(),
+  customer_id uuid not null references public.profiles(id) on delete cascade,
+  label text not null default 'Home',
+  house_flat text not null,
+  landmark text not null,
+  area_colony text not null,
+  is_default boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.shops (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references public.profiles(id) on delete cascade,
+  name text not null,
+  phone text not null,
+  street_landmark text not null,
+  area_colony text not null,
+  walk_distance_label text default 'Nearby',
+  open_time time not null default '07:00',
+  close_time time not null default '22:00',
+  min_order_amount numeric(10,2) not null default 0,
+  categories text[] not null default '{}',
+  is_open boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.master_products (
+  id uuid primary key default gen_random_uuid(),
+  barcode text unique,
+  name text not null,
+  brand text,
+  category text not null,
+  pack_size text not null,
+  mrp numeric(10,2) not null,
+  contents_description text,
+  image_url text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.shop_inventory (
+  id uuid primary key default gen_random_uuid(),
+  shop_id uuid not null references public.shops(id) on delete cascade,
+  product_id uuid not null references public.master_products(id) on delete cascade,
+  price numeric(10,2) not null,
+  is_stocked boolean not null default false,
+  updated_at timestamptz not null default now(),
+  unique (shop_id, product_id)
+);
+
+create table if not exists public.orders (
+  id uuid primary key default gen_random_uuid(),
+  order_code text not null unique,
+  customer_id uuid not null references public.profiles(id),
+  shop_id uuid not null references public.shops(id),
+  delivery_address text not null,
+  delivery_note text,
+  payment_method text not null default 'COD' check (payment_method = 'COD'),
+  status text not null default 'placed' check (
+    status in (
+      'placed',
+      'reviewing',
+      'missing_item_alert',
+      'packing',
+      'out_for_delivery',
+      'delivered',
+      'closed',
+      'cancelled'
+    )
+  ),
+  original_total numeric(10,2) not null default 0,
+  adjusted_total numeric(10,2) not null default 0,
+  delivery_rating int check (delivery_rating between 1 and 5),
+  placed_at timestamptz not null default now(),
+  delivered_at timestamptz,
+  closed_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.order_items (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  product_id uuid references public.master_products(id),
+  product_name text not null,
+  pack_size text not null,
+  unit_price numeric(10,2) not null,
+  quantity int not null check (quantity > 0),
+  availability text not null default 'pending' check (
+    availability in ('pending', 'available', 'missing')
+  ),
+  missing_stage text check (missing_stage in ('review', 'packing')),
+  substitute_product_id uuid references public.master_products(id),
+  substitute_name text,
+  substitute_price numeric(10,2),
+  customer_choice text not null default 'pending' check (
+    customer_choice in ('pending', 'removed', 'accepted_substitute')
+  )
+);
+
+create table if not exists public.order_status_logs (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  status text not null,
+  note text,
+  created_by uuid references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.order_issues (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  order_item_id uuid references public.order_items(id) on delete set null,
+  customer_id uuid not null references public.profiles(id),
+  reason text not null check (reason in ('missing', 'damaged', 'wrong_pack', 'other')),
+  note text,
+  resolved boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+-- Indexes
+create index if not exists idx_shops_area on public.shops (lower(area_colony));
+create index if not exists idx_inventory_shop_stocked on public.shop_inventory (shop_id, is_stocked);
+create index if not exists idx_orders_customer on public.orders (customer_id, placed_at desc);
+create index if not exists idx_orders_shop_status on public.orders (shop_id, status, placed_at desc);
+create index if not exists idx_orders_missing_alert on public.orders (shop_id, status) where status = 'missing_item_alert';
+create index if not exists idx_order_items_order on public.order_items (order_id);
+create index if not exists idx_status_logs_order on public.order_status_logs (order_id, created_at);
+
+-- Recalculate COD cash total server-side
+create or replace function public.recalculate_order_total(p_order_id uuid)
+returns numeric as $$
+declare
+  v_total numeric(10,2);
+begin
+  select coalesce(sum(
+    case
+      when availability in ('pending', 'available') then unit_price * quantity
+      when availability = 'missing' and customer_choice = 'accepted_substitute'
+        then coalesce(substitute_price, 0) * quantity
+      else 0
+    end
+  ), 0)
+  into v_total
+  from public.order_items
+  where order_id = p_order_id;
+
+  update public.orders
+  set adjusted_total = v_total,
+      updated_at = now()
+  where id = p_order_id;
+
+  return v_total;
+end;
+$$ language plpgsql security definer;
+
+-- Enable Row Level Security
+alter table public.profiles enable row level security;
+alter table public.addresses enable row level security;
+alter table public.shops enable row level security;
+alter table public.master_products enable row level security;
+alter table public.shop_inventory enable row level security;
+alter table public.orders enable row level security;
+alter table public.order_items enable row level security;
+alter table public.order_status_logs enable row level security;
+alter table public.order_issues enable row level security;
+
+create policy "Users manage own profile"
+  on public.profiles for all to authenticated
+  using (id = auth.uid()) with check (id = auth.uid());
+
+create policy "Customers manage own addresses"
+  on public.addresses for all to authenticated
+  using (customer_id = auth.uid()) with check (customer_id = auth.uid());
+
+create policy "Authenticated users read shops"
+  on public.shops for select to authenticated using (true);
+
+create policy "Owners manage own shop"
+  on public.shops for all to authenticated
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+create policy "Authenticated users read master catalog"
+  on public.master_products for select to authenticated using (true);
+
+create policy "Authenticated users read shop stock"
+  on public.shop_inventory for select to authenticated using (true);
+
+create policy "Owners manage own stock"
+  on public.shop_inventory for all to authenticated
+  using (shop_id in (select id from public.shops where owner_id = auth.uid()))
+  with check (shop_id in (select id from public.shops where owner_id = auth.uid()));
+
+create policy "Participants view orders"
+  on public.orders for select to authenticated
+  using (
+    customer_id = auth.uid()
+    or shop_id in (select id from public.shops where owner_id = auth.uid())
+  );
+
+create policy "Customers insert orders"
+  on public.orders for insert to authenticated
+  with check (customer_id = auth.uid());
+
+create policy "Participants update orders"
+  on public.orders for update to authenticated
+  using (
+    customer_id = auth.uid()
+    or shop_id in (select id from public.shops where owner_id = auth.uid())
+  );
+
+create policy "Participants view order items"
+  on public.order_items for select to authenticated
+  using (
+    order_id in (
+      select id from public.orders
+      where customer_id = auth.uid()
+         or shop_id in (select id from public.shops where owner_id = auth.uid())
+    )
+  );
+
+create policy "Participants manage order items"
+  on public.order_items for all to authenticated
+  using (
+    order_id in (
+      select id from public.orders
+      where customer_id = auth.uid()
+         or shop_id in (select id from public.shops where owner_id = auth.uid())
+    )
+  );
+
+create policy "Participants view status logs"
+  on public.order_status_logs for select to authenticated
+  using (
+    order_id in (
+      select id from public.orders
+      where customer_id = auth.uid()
+         or shop_id in (select id from public.shops where owner_id = auth.uid())
+    )
+  );
+
+create policy "Participants insert status logs"
+  on public.order_status_logs for insert to authenticated
+  with check (
+    order_id in (
+      select id from public.orders
+      where customer_id = auth.uid()
+         or shop_id in (select id from public.shops where owner_id = auth.uid())
+    )
+  );
+
+create policy "Customers manage own issues"
+  on public.order_issues for all to authenticated
+  using (
+    customer_id = auth.uid()
+    or order_id in (
+      select id from public.orders
+      where shop_id in (select id from public.shops where owner_id = auth.uid())
+    )
+  );

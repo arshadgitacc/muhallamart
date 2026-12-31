@@ -1,0 +1,147 @@
+import 'package:flutter/material.dart';
+
+import '../services/purchoony_repository.dart';
+import '../theme/purchoony_theme.dart';
+
+/// Screen 10 — Customer Profile & Saved Addresses
+class CustomerProfileScreen extends StatelessWidget {
+  const CustomerProfileScreen({
+    super.key,
+    required this.repo,
+    required this.onSwitchToShopMode,
+  });
+
+  final PurchoonyRepository repo;
+  final VoidCallback onSwitchToShopMode;
+
+  Future<void> _showAddAddressDialog(BuildContext context) async {
+    final labelCtrl = TextEditingController(text: 'Home');
+    final houseCtrl = TextEditingController();
+    final landmarkCtrl = TextEditingController();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add Delivery Address'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: labelCtrl, decoration: const InputDecoration(labelText: 'Label (Home / Parents)')),
+            const SizedBox(height: 10),
+            TextField(controller: houseCtrl, decoration: const InputDecoration(labelText: 'Flat / House / Building')),
+            const SizedBox(height: 10),
+            TextField(controller: landmarkCtrl, decoration: const InputDecoration(labelText: 'Nearby Landmark')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              if (houseCtrl.text.trim().isNotEmpty) {
+                repo.addAddress(
+                  label: labelCtrl.text.trim().isEmpty ? 'Other' : labelCtrl.text.trim(),
+                  houseFlat: houseCtrl.text.trim(),
+                  landmark: landmarkCtrl.text.trim(),
+                );
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: repo,
+      builder: (context, _) {
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Profile & Addresses'),
+            actions: const [
+              Padding(
+                padding: EdgeInsets.only(right: 16),
+                child: Center(
+                  child: Text(
+                    'Purchoony',
+                    style: TextStyle(color: PurchoonyColors.brandGreen, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(repo.customerName, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 4),
+                      Text(repo.customerPhone, style: const TextStyle(color: PurchoonyColors.inkMuted)),
+                      const SizedBox(height: 2),
+                      Text('Area: ${repo.areaColony}', style: const TextStyle(color: PurchoonyColors.inkMuted)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text('Saved Delivery Addresses', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              ...repo.addresses.map((addr) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Card(
+                      child: ListTile(
+                        title: Text(
+                          addr.isDefault ? '${addr.label} (Default)' : addr.label,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(addr.fullLine),
+                        trailing: addr.isDefault
+                            ? const Icon(Icons.check_circle, color: PurchoonyColors.brandGreen)
+                            : TextButton(
+                                onPressed: () => repo.setDefaultAddress(addr.id),
+                                child: const Text('Use'),
+                              ),
+                      ),
+                    ),
+                  )),
+              OutlinedButton.icon(
+                onPressed: () => _showAddAddressDialog(context),
+                icon: const Icon(Icons.add),
+                label: const Text('Add New Address'),
+              ),
+              const SizedBox(height: 22),
+              const Text('Preferences', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              Card(
+                child: Column(
+                  children: [
+                    const ListTile(
+                      title: Text('Payment Preference'),
+                      subtitle: Text('Cash on Delivery (Default)'),
+                      leading: Icon(Icons.payments_outlined, color: PurchoonyColors.brandGreen),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.storefront_outlined, color: PurchoonyColors.brandGreen),
+                      title: const Text('Switch to Shop Owner Mode'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: onSwitchToShopMode,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
