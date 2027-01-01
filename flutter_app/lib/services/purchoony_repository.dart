@@ -430,14 +430,35 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void cancelOrder(String orderId, {String note = 'Order cancelled.'}) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null ||
+        order.status == OrderStatus.cancelled ||
+        order.status == OrderStatus.closed) {
+      return;
+    }
+    final now = DateTime.now();
+    final chargedAmount = order.adjustedTotal;
     order.status = OrderStatus.cancelled;
     order.logs.add(
       OrderStatusLog(
         status: OrderStatus.cancelled,
         note: note,
-        timestamp: DateTime.now(),
+        timestamp: now,
       ),
+    );
+    if (order.paymentMethod == PaymentMethod.khata && chargedAmount > 0) {
+      khataEntries.insert(
+        0,
+        KhataEntry(
+          id: 'kh-rev-${now.microsecondsSinceEpoch}',
+          dateLabel: 'Today',
+          description: 'Order #${order.orderCode} cancelled (Khata reversed)',
+          amount: -chargedAmount,
+        ),
+      );
+    }
+    pushNotification(
+      title: 'Order #${order.orderCode} cancelled',
+      body: note,
     );
     notifyListeners();
   }

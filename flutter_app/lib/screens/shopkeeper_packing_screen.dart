@@ -321,12 +321,39 @@ class _ShopkeeperPackingScreenState extends State<ShopkeeperPackingScreen> {
                             },
                           ),
                           const SizedBox(height: 10),
-                          SizedBox(
-                            width: double.infinity,
-                            child: ElevatedButton(
-                              onPressed: () => repo.markOutForDelivery(order.id),
-                              child: const Text('Mark Out for Delivery'),
-                            ),
+                          Row(
+                            children: [
+                              OutlinedButton(
+                                onPressed: () async {
+                                  final messenger = ScaffoldMessenger.of(context);
+                                  final reason = await showShopkeeperCancelDialog(
+                                    context,
+                                    order,
+                                  );
+                                  if (reason == null || !mounted) return;
+                                  repo.cancelOrder(
+                                    order.id,
+                                    note: 'Cancelled by shopkeeper: $reason',
+                                  );
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text('Order #${order.orderCode} cancelled.'),
+                                    ),
+                                  );
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFFB91C1C),
+                                ),
+                                child: const Text('Cancel'),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: ElevatedButton(
+                                  onPressed: () => repo.markOutForDelivery(order.id),
+                                  child: const Text('Mark Out for Delivery'),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),

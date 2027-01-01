@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
@@ -17,6 +19,22 @@ class ShopkeeperReviewScreen extends StatefulWidget {
 }
 
 class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
+  Timer? _waitRefreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _waitRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _waitRefreshTimer?.cancel();
+    super.dispose();
+  }
+
   void _toggleItem(OrderItem item, ItemAvailability next) {
     setState(() {
       item.availability = next;
@@ -28,6 +46,33 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
         item.substitutePrice = null;
       }
     });
+  }
+
+  DateTime _missingAlertSentAt(PurchoonyOrder order) {
+    for (final log in order.logs.reversed) {
+      if (log.status == OrderStatus.missingItemAlert) {
+        return log.timestamp;
+      }
+    }
+    return order.placedAt;
+  }
+
+  Future<void> _handleShopkeeperCancel(
+    BuildContext context,
+    PurchoonyOrder order, {
+    required bool awaitingCustomer,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final reason = await showShopkeeperCancelDialog(
+      context,
+      order,
+      awaitingCustomer: awaitingCustomer,
+    );
+    if (reason == null || !mounted) return;
+    widget.repo.cancelOrder(order.id, note: 'Cancelled by shopkeeper: $reason');
+    messenger.showSnackBar(
+      SnackBar(content: Text('Order #${order.orderCode} cancelled.')),
+    );
   }
 
   @override
@@ -88,6 +133,9 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
             }
             final order = pending[idx - 1];
             final awaitingCustomer = order.status == OrderStatus.missingItemAlert;
+            final alertSentAt = awaitingCustomer ? _missingAlertSentAt(order) : order.placedAt;
+            final waitMinutes = DateTime.now().difference(alertSentAt).inMinutes;
+            final waitedLong = awaitingCustomer && waitMinutes >= 10;
 
             return Card(
               child: Padding(
@@ -120,22 +168,53 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
                       const SizedBox(height: 10),
                       Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: PurchoonyColors.warningBg,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Expanded(
-                              child: Text(
-                                'Waiting for customer to approve missing item',
-                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PurchoonyColors.warningInk),
+                            Text(
+                              'Waiting ${formatElapsedWait(alertSentAt)} for customer reply',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: PurchoonyColors.warningInk,
                               ),
                             ),
-                            TextButton(
-                              onPressed: () => callPhoneNumber(context, order.customerPhone),
-                              child: const Text('Call'),
+                            const SizedBox(height: 2),
+                            Text(
+                              waitedLong
+                                  ? 'Over 10 min without reply. Call the customer or cancel this order if unreachable.'
+                                  : 'Customer was alerted about the missing item. Call them or cancel if they cannot respond.',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: PurchoonyColors.warningInk,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: () => callPhoneNumber(context, order.customerPhone),
+                                  icon: const Icon(Icons.call_outlined, size: 16),
+                                  label: const Text('Call Customer'),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: () => _handleShopkeeperCancel(
+                                    context,
+                                    order,
+                                    awaitingCustomer: true,
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: const Color(0xFFB91C1C),
+                                  ),
+                                  child: const Text('Cancel Order'),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -233,6 +312,21 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
                             ),
                           ),
                         ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: TextButton(
+                          onPressed: () => _handleShopkeeperCancel(
+                            context,
+                            order,
+                            awaitingCustomer: false,
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFFB91C1C),
+                          ),
+                          child: const Text('Cancel Order'),
+                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -244,3 +338,4 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
     );
   }
 }
+

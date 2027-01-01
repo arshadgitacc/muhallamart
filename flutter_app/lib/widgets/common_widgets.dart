@@ -193,3 +193,104 @@ class ProductThumbnail extends StatelessWidget {
   }
 }
 
+String formatElapsedWait(DateTime since) {
+  final diff = DateTime.now().difference(since);
+  if (diff.inMinutes < 1) return 'just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes} min';
+  final hrs = diff.inHours;
+  final mins = diff.inMinutes % 60;
+  return mins == 0 ? '$hrs hr' : '$hrs hr $mins min';
+}
+
+Future<String?> showShopkeeperCancelDialog(
+  BuildContext context,
+  PurchoonyOrder order, {
+  bool awaitingCustomer = false,
+}) async {
+  final reasons = awaitingCustomer
+      ? const [
+          'No reply from customer after missing-item alert',
+          'Customer asked to cancel on call',
+          'Remaining items are out of stock',
+          'Shop closing / delivery unavailable',
+        ]
+      : const [
+          'Key items out of stock',
+          'Shop is busy / closing soon',
+          'Customer asked to cancel on call',
+          'Delivery address outside area',
+        ];
+
+  var selectedReason = reasons.first;
+
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialogState) => AlertDialog(
+        title: Text('Cancel Order #${order.orderCode}?'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Choose a reason to share with ${order.customerName}. No COD cash or Khata charge will apply.',
+                style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
+              ),
+              const SizedBox(height: 12),
+              ...reasons.map((reason) {
+                final selected = selectedReason == reason;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setDialogState(() => selectedReason = reason),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                    child: Row(
+                      children: [
+                        Icon(
+                          selected
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                          size: 20,
+                          color: selected
+                              ? PurchoonyColors.brandGreen
+                              : PurchoonyColors.inkSubtle,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            reason,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w400,
+                              color: PurchoonyColors.ink,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Keep Order'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, selectedReason),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFB91C1C),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Cancel Order'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
