@@ -147,19 +147,41 @@ class ProductThumbnail extends StatelessWidget {
   const ProductThumbnail({
     super.key,
     required this.name,
+    this.imageUrl,
     this.size = 44,
     this.borderRadius = 10,
     this.dimmed = false,
   });
 
   final String name;
+  final String? imageUrl;
   final double size;
   final double borderRadius;
   final bool dimmed;
 
+  Widget _fallbackWidget() {
+    final asset = productAssetForName(name);
+    if (asset != null) {
+      return Image.asset(
+        asset,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => Icon(
+          Icons.inventory_2_outlined,
+          size: size * 0.48,
+          color: PurchoonyColors.inkSubtle,
+        ),
+      );
+    }
+    return Icon(
+      Icons.inventory_2_outlined,
+      size: size * 0.48,
+      color: PurchoonyColors.inkSubtle,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final asset = productAssetForName(name);
+    final safeRemoteUrl = MasterProduct.sanitizeImageUrl(imageUrl);
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: Opacity(
@@ -172,21 +194,13 @@ class ProductThumbnail extends StatelessWidget {
             border: Border.all(color: const Color(0xFFE4E4E7)),
             borderRadius: BorderRadius.circular(borderRadius),
           ),
-          child: asset != null
-              ? Image.asset(
-                  asset,
+          child: safeRemoteUrl != null
+              ? Image.network(
+                  safeRemoteUrl,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Icon(
-                    Icons.inventory_2_outlined,
-                    size: size * 0.48,
-                    color: PurchoonyColors.inkSubtle,
-                  ),
+                  errorBuilder: (_, __, ___) => _fallbackWidget(),
                 )
-              : Icon(
-                  Icons.inventory_2_outlined,
-                  size: size * 0.48,
-                  color: PurchoonyColors.inkSubtle,
-                ),
+              : _fallbackWidget(),
         ),
       ),
     );

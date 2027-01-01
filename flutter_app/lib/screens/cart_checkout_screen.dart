@@ -94,7 +94,12 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 5),
                       child: Row(
                         children: [
-                          ProductThumbnail(name: invItem.product.name, size: 40, borderRadius: 8),
+                          ProductThumbnail(
+                            name: invItem.product.name,
+                            imageUrl: invItem.product.imageUrl,
+                            size: 40,
+                            borderRadius: 8,
+                          ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(

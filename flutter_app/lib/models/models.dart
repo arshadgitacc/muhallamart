@@ -401,6 +401,21 @@ class MasterProduct {
     required this.mrp,
     this.barcode,
     this.contents = '',
+    this.slug,
+    this.sku,
+    this.categoryId,
+    this.brandId,
+    this.defaultPrice,
+    this.netWeightValue,
+    this.netWeightUnit,
+    this.isVeg = true,
+    this.tagline,
+    this.ingredients,
+    this.badge,
+    this.imageUrl,
+    this.searchTags = const [],
+    this.isActive = true,
+    this.isLiveCatalogItem = false,
   });
 
   final String id;
@@ -412,6 +427,86 @@ class MasterProduct {
   final String? barcode;
   final String contents;
 
+  // Extended fields matching live `public.master_products` schema.
+  final String? slug;
+  final String? sku;
+  final String? categoryId;
+  final String? brandId;
+  final double? defaultPrice;
+  final double? netWeightValue;
+  final String? netWeightUnit;
+  final bool isVeg;
+  final String? tagline;
+  final String? ingredients;
+  final String? badge;
+  final String? imageUrl;
+  final List<String> searchTags;
+  final bool isActive;
+  final bool isLiveCatalogItem;
+
+  String? get barcodeEan => barcode;
+  String get weightLabel => packSize;
+  double get defaultMrp => mrp;
+  double get referencePrice => defaultPrice ?? mrp;
+  String get description => contents;
+
+  static String? sanitizeImageUrl(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.contains('YOUR_PROJECT_REF')) return null;
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  factory MasterProduct.fromSupabaseJson(Map<String, dynamic> json) {
+    final categoryObj = json['categories'];
+    final brandObj = json['brands'];
+
+    final categoryName = categoryObj is Map<String, dynamic>
+        ? (categoryObj['name'] as String? ?? 'Groceries')
+        : (json['category'] as String? ?? 'Groceries');
+    final brandName = brandObj is Map<String, dynamic>
+        ? (brandObj['name'] as String? ?? '')
+        : (json['brand'] as String? ?? '');
+
+    final mrpVal = (json['default_mrp'] as num?)?.toDouble() ?? 0;
+    final priceVal = (json['default_price'] as num?)?.toDouble() ?? mrpVal;
+    final rawTags = json['search_tags'];
+
+    return MasterProduct(
+      id: json['id'] as String,
+      slug: json['slug'] as String?,
+      sku: json['sku'] as String?,
+      barcode: json['barcode_ean'] as String?,
+      categoryId: json['category_id'] as String?,
+      brandId: json['brand_id'] as String?,
+      name: json['name'] as String? ?? 'Unnamed Product',
+      brand: brandName,
+      category: categoryName,
+      packSize: json['weight_label'] as String? ?? '',
+      netWeightValue: (json['net_weight_value'] as num?)?.toDouble(),
+      netWeightUnit: json['net_weight_unit'] as String?,
+      mrp: mrpVal,
+      defaultPrice: priceVal,
+      isVeg: json['is_veg'] as bool? ?? true,
+      tagline: json['tagline'] as String?,
+      contents: (json['description'] as String?) ??
+          (json['tagline'] as String?) ??
+          '',
+      ingredients: json['ingredients'] as String?,
+      badge: json['badge'] as String?,
+      imageUrl: sanitizeImageUrl(json['image_url'] as String?),
+      searchTags: rawTags is List
+          ? rawTags.whereType<String>().toList()
+          : const [],
+      isActive: json['is_active'] as bool? ?? true,
+      isLiveCatalogItem: true,
+    );
+  }
+
   MasterProduct copyWith({String? barcode}) {
     return MasterProduct(
       id: id,
@@ -422,6 +517,21 @@ class MasterProduct {
       mrp: mrp,
       barcode: barcode ?? this.barcode,
       contents: contents,
+      slug: slug,
+      sku: sku,
+      categoryId: categoryId,
+      brandId: brandId,
+      defaultPrice: defaultPrice,
+      netWeightValue: netWeightValue,
+      netWeightUnit: netWeightUnit,
+      isVeg: isVeg,
+      tagline: tagline,
+      ingredients: ingredients,
+      badge: badge,
+      imageUrl: imageUrl,
+      searchTags: searchTags,
+      isActive: isActive,
+      isLiveCatalogItem: isLiveCatalogItem,
     );
   }
 }

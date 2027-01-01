@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config/supabase_config.dart';
 import '../models/models.dart';
+import 'catalog_data_source.dart';
 import 'scan_feedback.dart';
 import 'supabase_service.dart';
 
@@ -37,11 +38,17 @@ class _LocalAuthRecord {
 /// Unified state repository powering both Customer Mode and Shopkeeper Mode
 /// with zero-setup local demo data and ready-to-use Supabase Auth/DB hooks.
 class PurchoonyRepository extends ChangeNotifier {
-  PurchoonyRepository() {
+  PurchoonyRepository({CatalogDataSource? catalogDataSource})
+      : _catalogDataSource = catalogDataSource ??
+            (SupabaseConfig.isCatalogueConfigured
+                ? SupabaseReadOnlyCatalogDataSource()
+                : const LocalDemoCatalogDataSource()) {
     _seedDemoData();
+    loadLiveCatalog(reset: true);
   }
 
   final SupabaseService _supabase = SupabaseService();
+  final CatalogDataSource _catalogDataSource;
 
   String customerName = 'Ramesh Kumar';
   String customerPhone = '+919845012345';
@@ -61,6 +68,21 @@ class PurchoonyRepository extends ChangeNotifier {
   final List<KiranaShop> shops = [];
   final List<MasterProduct> masterProducts = [];
   final Map<String, List<ShopInventoryItem>> _inventories = {};
+
+  CatalogSourceMode catalogMode = CatalogSourceMode.loading;
+  bool isCatalogLoading = false;
+  bool hasMoreLiveCatalog = false;
+  int? liveCatalogTotalCount;
+  String? catalogDiagnosticMessage;
+  int _liveCatalogOffset = 0;
+  String _lastServerSearch = '';
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
   final List<PurchoonyOrder> orders = [];
   final List<OrderIssue> issues = [];
   final List<SavedBasket> savedBaskets = [];
@@ -891,7 +913,7 @@ class PurchoonyRepository extends ChangeNotifier {
           (p) => ShopInventoryItem(
             shopId: id,
             product: p,
-            price: p.mrp,
+            price: p.referencePrice,
             isStocked: categories.contains(p.category),
           ),
         )
@@ -899,6 +921,128 @@ class PurchoonyRepository extends ChangeNotifier {
     activeShopId = id;
     notifyListeners();
     return shop;
+  }
+
+  int get loadedLiveProductCount =>
+      masterProducts.where((p) => p.isLiveCatalogItem).length;
+
+  /// Loads active rows from `public.master_products` (`is_active = true`) in a
+  /// strictly read-only, paginated way, falling back to local demo items if
+  /// offline or blocked by permissions/RLS.
+  Future<void> loadLiveCatalog({bool reset = false, int pageSize = 20}) async {
+    if (isCatalogLoading) return;
+    if (reset) {
+      _liveCatalogOffset = 0;
+    }
+
+    isCatalogLoading = true;
+    if (reset && catalogMode != CatalogSourceMode.liveSupabase) {
+      catalogMode = CatalogSourceMode.loading;
+    }
+    if (!_disposed) notifyListeners();
+
+    final result = await _catalogDataSource.fetchActiveProducts(
+      limit: pageSize,
+      offset: _liveCatalogOffset,
+    );
+    if (_disposed) return;
+
+    isCatalogLoading = false;
+    if (result.fromLiveSource) {
+      _mergeCatalogProducts(result.items);
+      _liveCatalogOffset += result.items.length;
+      hasMoreLiveCatalog = result.hasMore;
+      liveCatalogTotalCount = result.totalCount;
+      catalogMode = CatalogSourceMode.liveSupabase;
+      catalogDiagnosticMessage = null;
+    } else {
+      catalogMode = CatalogSourceMode.localFallback;
+      hasMoreLiveCatalog = false;
+      catalogDiagnosticMessage =
+          result.errorMessage ?? 'Using offline demo master catalogue.';
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> loadMoreLiveCatalog({int pageSize = 20}) async {
+    if (!hasMoreLiveCatalog || isCatalogLoading) return;
+    await loadLiveCatalog(reset: false, pageSize: pageSize);
+  }
+
+  /// Queries `public.master_products` server-side so large catalogues remain
+  /// searchable without downloading the full table to mobile memory.
+  Future<void> searchLiveCatalog(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || trimmed == _lastServerSearch) return;
+    _lastServerSearch = trimmed;
+
+    final result = await _catalogDataSource.fetchActiveProducts(
+      limit: 25,
+      offset: 0,
+      query: trimmed,
+    );
+    if (_disposed) return;
+    if (result.fromLiveSource && result.items.isNotEmpty) {
+      _mergeCatalogProducts(result.items);
+      catalogMode = CatalogSourceMode.liveSupabase;
+      catalogDiagnosticMessage = null;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void _mergeCatalogProducts(List<MasterProduct> incoming) {
+    if (incoming.isEmpty) return;
+
+    for (final product in incoming) {
+      final existingIdx = masterProducts.indexWhere((p) => p.id == product.id);
+      if (existingIdx == -1) {
+        masterProducts.add(product);
+      } else {
+        masterProducts[existingIdx] = product;
+      }
+
+      for (final shop in shops) {
+        final shopInv = _inventories.putIfAbsent(shop.id, () => []);
+        final invIdx = shopInv.indexWhere((i) => i.product.id == product.id);
+        if (invIdx == -1) {
+          final defaultStocked = _defaultStockedForLiveProduct(shop, product);
+          shopInv.add(
+            ShopInventoryItem(
+              shopId: shop.id,
+              product: product,
+              price: product.referencePrice,
+              isStocked: defaultStocked,
+            ),
+          );
+        } else {
+          // Refresh read-only product metadata while preserving shop price/stock.
+          final existing = shopInv[invIdx];
+          shopInv[invIdx] = ShopInventoryItem(
+            shopId: existing.shopId,
+            product: product,
+            price: existing.price,
+            isStocked: existing.isStocked,
+            isLowStock: existing.isLowStock,
+            isLooseWeight: existing.isLooseWeight,
+          );
+        }
+      }
+    }
+  }
+
+  bool _defaultStockedForLiveProduct(KiranaShop shop, MasterProduct product) {
+    if (shop.id == 'shop-2') {
+      final cat = product.category.toLowerCase();
+      return cat.contains('dairy') ||
+          cat.contains('snack') ||
+          cat.contains('biscuit') ||
+          cat.contains('chips') ||
+          cat.contains('drink');
+    }
+    if (shop.id == 'shop-1' || shop.id == 'shop-3') {
+      return true;
+    }
+    return shop.categories.contains(product.category);
   }
 
   void updateStockItem({
@@ -1470,20 +1614,7 @@ class PurchoonyRepository extends ChangeNotifier {
       ),
     ]);
 
-    masterProducts.addAll(const [
-      MasterProduct(id: 'p1', name: 'Aashirvaad Atta', brand: 'Aashirvaad', category: 'Atta & Rice', packSize: '5 kg', mrp: 245, barcode: '8901725121112', contents: '100% whole wheat flour'),
-      MasterProduct(id: 'p2', name: 'Sona Masoori Rice', brand: 'Local Select', category: 'Atta & Rice', packSize: '1 kg', mrp: 68, barcode: '8906009871024', contents: 'Aged raw white rice'),
-      MasterProduct(id: 'p3', name: 'Toor Dal', brand: 'Unpolished', category: 'Dal & Pulses', packSize: '1 kg', mrp: 162, barcode: '8904043902117', contents: 'Split pigeon peas'),
-      MasterProduct(id: 'p4', name: 'Moong Dal', brand: 'Local Select', category: 'Dal & Pulses', packSize: '500 g', mrp: 72, barcode: '8904043902186', contents: 'Yellow split moong'),
-      MasterProduct(id: 'p5', name: 'Fortune Sunflower Oil', brand: 'Fortune', category: 'Oil & Ghee', packSize: '1 L', mrp: 148, barcode: '8906007281014', contents: 'Refined sunflower oil'),
-      MasterProduct(id: 'p6', name: 'Sunpure Sunflower Oil', brand: 'Sunpure', category: 'Oil & Ghee', packSize: '1 L', mrp: 142, barcode: '8906010361026', contents: 'Refined sunflower oil'),
-      MasterProduct(id: 'p7', name: 'Nandini Milk', brand: 'Nandini', category: 'Dairy', packSize: '500 ml', mrp: 24, barcode: '8906017930019', contents: 'Toned fresh milk'),
-      MasterProduct(id: 'p8', name: 'Amul Butter', brand: 'Amul', category: 'Dairy', packSize: '100 g', mrp: 58, barcode: '8901262010016', contents: 'Pasteurised salted butter'),
-      MasterProduct(id: 'p9', name: 'Tata Salt', brand: 'Tata', category: 'Spices & Staples', packSize: '1 kg', mrp: 28, barcode: '8901491101837', contents: 'Vacuum evaporated iodised salt'),
-      MasterProduct(id: 'p10', name: 'Sugar (Loose)', brand: 'Standard', category: 'Spices & Staples', packSize: '1 kg', mrp: 44, contents: 'Medium crystal white sugar'),
-      MasterProduct(id: 'p11', name: 'Red Label Tea', brand: 'Brooke Bond', category: 'Spices & Staples', packSize: '250 g', mrp: 130, barcode: '8901030865237', contents: 'Assam leaf tea blend'),
-      MasterProduct(id: 'p12', name: 'Parle-G Gold Biscuits', brand: 'Parle', category: 'Snacks', packSize: '200 g', mrp: 30, barcode: '8901063010118', contents: 'Glucose biscuits'),
-    ]);
+    masterProducts.addAll(LocalDemoCatalogDataSource.seededDemoProducts);
 
     shops.addAll([
       KiranaShop(

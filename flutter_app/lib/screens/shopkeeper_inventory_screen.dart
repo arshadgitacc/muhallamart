@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import '../services/catalog_data_source.dart';
 import '../services/purchoony_repository.dart';
 import '../services/scan_feedback.dart';
 import '../theme/purchoony_theme.dart';
@@ -22,6 +25,24 @@ class ShopkeeperInventoryScreen extends StatefulWidget {
 class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
   _StockFilter _filter = _StockFilter.all;
   String _query = '';
+  Timer? _searchDebounce;
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    setState(() => _query = value);
+    _searchDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.length >= 2) {
+      _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+        widget.repo.searchLiveCatalog(trimmed);
+      });
+    }
+  }
 
   Future<void> _editPrice(ShopInventoryItem item) async {
     final ctrl = TextEditingController(text: item.price.toStringAsFixed(0));
@@ -164,6 +185,7 @@ class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
                   children: [
                     ProductThumbnail(
                       name: match.product.name,
+                      imageUrl: match.product.imageUrl,
                       size: 56,
                       dimmed: !match.isStocked,
                     ),
@@ -297,7 +319,9 @@ class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
           if (_filter == _StockFilter.lowStock && !item.isLowStock) return false;
           if (q.isEmpty) return true;
           return item.product.name.toLowerCase().contains(q) ||
-              item.product.category.toLowerCase().contains(q);
+              item.product.brand.toLowerCase().contains(q) ||
+              item.product.category.toLowerCase().contains(q) ||
+              item.product.searchTags.any((t) => t.toLowerCase().contains(q));
         }).toList();
 
         return ListView(
@@ -307,12 +331,14 @@ class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
               'Turn on only the items you keep in your shop.',
               style: TextStyle(fontSize: 13.5, color: PurchoonyColors.inkMuted),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            _CatalogSourceBanner(repo: widget.repo),
+            const SizedBox(height: 10),
             Row(
               children: [
                 Expanded(
                   child: TextField(
-                    onChanged: (v) => setState(() => _query = v),
+                    onChanged: _onSearchChanged,
                     decoration: const InputDecoration(
                       hintText: 'Filter items or search',
                       prefixIcon: Icon(Icons.search_rounded),
@@ -377,6 +403,7 @@ class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
                         children: [
                           ProductThumbnail(
                             name: item.product.name,
+                            imageUrl: item.product.imageUrl,
                             size: 46,
                             borderRadius: 9,
                             dimmed: !item.isStocked,
@@ -427,6 +454,28 @@ class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
                     ),
                   ),
                 )),
+            if (widget.repo.hasMoreLiveCatalog) ...[
+              const SizedBox(height: 4),
+              Center(
+                child: OutlinedButton.icon(
+                  onPressed: widget.repo.isCatalogLoading
+                      ? null
+                      : () => widget.repo.loadMoreLiveCatalog(),
+                  icon: widget.repo.isCatalogLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_outlined, size: 16),
+                  label: Text(
+                    widget.repo.isCatalogLoading
+                        ? 'Loading catalogue...'
+                        : 'Load more master products',
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             const Text(
               'Customers can only order items switched ON here.',
@@ -436,6 +485,74 @@ class _ShopkeeperInventoryScreenState extends State<ShopkeeperInventoryScreen> {
           ],
         );
       },
+    );
+  }
+}
+
+class _CatalogSourceBanner extends StatelessWidget {
+  const _CatalogSourceBanner({required this.repo});
+
+  final PurchoonyRepository repo;
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = repo.catalogMode;
+    final liveCount = repo.loadedLiveProductCount;
+    final total = repo.liveCatalogTotalCount;
+
+    String label;
+    Color bg;
+    Color fg;
+    IconData icon;
+
+    if (mode == CatalogSourceMode.loading && repo.isCatalogLoading) {
+      label = 'Connecting to Supabase master catalogue (read-only)...';
+      bg = const Color(0xFFF4F4F5);
+      fg = PurchoonyColors.inkMuted;
+      icon = Icons.sync_rounded;
+    } else if (mode == CatalogSourceMode.liveSupabase) {
+      final totalText = total != null ? ' of $total active' : '';
+      label = 'Live Supabase catalogue (read-only): $liveCount$totalText loaded';
+      bg = PurchoonyColors.brandGreenSoft;
+      fg = PurchoonyColors.brandGreen;
+      icon = Icons.cloud_done_outlined;
+    } else {
+      label = repo.catalogDiagnosticMessage ??
+          'Offline demo catalogue (Supabase master table unreachable)';
+      bg = PurchoonyColors.warningBg;
+      fg = PurchoonyColors.warningInk;
+      icon = Icons.cloud_off_outlined;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: fg),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: fg),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (mode != CatalogSourceMode.loading && !repo.isCatalogLoading)
+            TextButton(
+              onPressed: () => repo.loadLiveCatalog(reset: true),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text('Refresh', style: TextStyle(fontSize: 12, color: fg)),
+            ),
+        ],
+      ),
     );
   }
 }

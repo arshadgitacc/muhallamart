@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
@@ -27,11 +29,24 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   bool _listening = false;
+  Timer? _searchDebounce;
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    setState(() => _searchQuery = value);
+    _searchDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.length >= 2) {
+      _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+        widget.repo.searchLiveCatalog(trimmed);
+      });
+    }
   }
 
   void _toggleVoiceSearch() {
@@ -72,7 +87,9 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
           }
           if (q.isEmpty) return true;
           return i.product.name.toLowerCase().contains(q) ||
-              i.product.category.toLowerCase().contains(q);
+              i.product.brand.toLowerCase().contains(q) ||
+              i.product.category.toLowerCase().contains(q) ||
+              i.product.searchTags.any((t) => t.toLowerCase().contains(q));
         }).toList();
 
         final shopCart = widget.repo.cartForShop(widget.shop.id);
@@ -116,7 +133,7 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: TextField(
                   controller: _searchController,
-                  onChanged: (v) => setState(() => _searchQuery = v),
+                  onChanged: _onSearchChanged,
                   decoration: InputDecoration(
                     hintText: 'Search products by name...',
                     prefixIcon: const Icon(Icons.search_rounded),
@@ -161,9 +178,30 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
               Expanded(
                 child: ListView.separated(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
-                  itemCount: visible.length,
+                  itemCount: visible.length + (widget.repo.hasMoreLiveCatalog ? 1 : 0),
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
                   itemBuilder: (context, idx) {
+                    if (idx >= visible.length) {
+                      return Center(
+                        child: TextButton.icon(
+                          onPressed: widget.repo.isCatalogLoading
+                              ? null
+                              : () => widget.repo.loadMoreLiveCatalog(),
+                          icon: widget.repo.isCatalogLoading
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.expand_more_rounded, size: 18),
+                          label: Text(
+                            widget.repo.isCatalogLoading
+                                ? 'Loading catalogue...'
+                                : 'Load more master products',
+                          ),
+                        ),
+                      );
+                    }
                     final item = visible[idx];
                     final qty = shopCart[item.product.id] ?? 0;
                     return _CatalogRow(
@@ -253,6 +291,7 @@ class _CatalogRow extends StatelessWidget {
           children: [
             ProductThumbnail(
               name: item.product.name,
+              imageUrl: item.product.imageUrl,
               size: 52,
               dimmed: !stocked,
             ),
