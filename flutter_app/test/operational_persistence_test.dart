@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -44,6 +46,47 @@ class _TestLiveCatalogDataSource implements CatalogDataSource {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Admin demo login is restored from older operational snapshots', () async {
+    final store = InMemoryKeyValueStore();
+    final dataSource = LocalOperationalDataSource(store: store);
+    final originalRepo = PurchoonyRepository(
+      catalogDataSource: const LocalDemoCatalogDataSource(),
+      operationalDataSource: dataSource,
+      autoLoadLiveCatalog: false,
+    );
+    await originalRepo.initialize();
+
+    final legacySnapshot = originalRepo.buildOperationalSnapshot().toJson();
+    final users = legacySnapshot['users'] as List<dynamic>;
+    users.removeWhere((dynamic user) {
+      final account = (user as Map<String, dynamic>)['account'];
+      return account is Map<String, dynamic> &&
+          account['email'] == 'admin@purchoony.in';
+    });
+    store.debugSeedRawValue(
+      LocalOperationalDataSource.primaryKey,
+      jsonEncode(legacySnapshot),
+    );
+    originalRepo.dispose();
+
+    final upgradedRepo = PurchoonyRepository(
+      catalogDataSource: const LocalDemoCatalogDataSource(),
+      operationalDataSource: LocalOperationalDataSource(store: store),
+      autoLoadLiveCatalog: false,
+    );
+    await upgradedRepo.initialize();
+
+    final result = await upgradedRepo.loginWithEmail(
+      email: 'admin@purchoony.in',
+      password: 'Password@1',
+    );
+
+    expect(result.success, isTrue);
+    expect(upgradedRepo.currentAccount?.email, 'admin@purchoony.in');
+    await upgradedRepo.flushPersistence();
+    upgradedRepo.dispose();
+  });
 
   test('Customer profile, shopkeeper onboarding, saved baskets, and notifications survive restart',
       () async {

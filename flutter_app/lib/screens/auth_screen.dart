@@ -314,7 +314,14 @@ class _AuthScreenState extends State<AuthScreen> {
       _infoText = null;
     });
     try {
-      await widget.repo.loginWithEmail(email: email, password: 'Password@1');
+      final result = await widget.repo.loginWithEmail(
+        email: email,
+        password: 'Password@1',
+      );
+      if (!mounted || result.success) return;
+      setState(() {
+        _errorText = result.message ?? 'Could not sign in to the demo account.';
+      });
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }

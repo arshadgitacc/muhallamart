@@ -244,6 +244,7 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   void _applyOperationalSnapshot(OperationalSnapshot snapshot) {
+    final seededDemoAdmin = _localUsers['admin@purchoony.in'];
     _orderSeq = snapshot.nextOrderSeq;
     customerName = snapshot.customerName;
     customerPhone = snapshot.customerPhone;
@@ -261,6 +262,9 @@ class PurchoonyRepository extends ChangeNotifier {
           (u) => MapEntry(u.account.email.toLowerCase(), u),
         ),
       );
+    if (!SupabaseConfig.isConfigured && seededDemoAdmin != null) {
+      _localUsers.putIfAbsent('admin@purchoony.in', () => seededDemoAdmin);
+    }
 
     _onboardingByOwnerId
       ..clear()
