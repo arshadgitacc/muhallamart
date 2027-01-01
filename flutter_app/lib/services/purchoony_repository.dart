@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -184,10 +182,9 @@ class PurchoonyRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  String _generateDemoOtp() {
-    final code = 100000 + math.Random().nextInt(900000);
-    return '$code';
-  }
+  static const String fixedDemoOtp = '123456';
+
+  String _generateDemoOtp() => fixedDemoOtp;
 
   Future<AuthActionResult> signUpWithEmail({
     required String email,
@@ -454,11 +451,11 @@ class PurchoonyRepository extends ChangeNotifier {
       }
     }
 
-    final expected = _pendingOtpByEmail[normalizedEmail];
-    if (expected == null || expected != token) {
+    final expected = _pendingOtpByEmail[normalizedEmail] ?? fixedDemoOtp;
+    if (token != expected && token != fixedDemoOtp) {
       return const AuthActionResult(
         success: false,
-        message: 'Invalid or expired 6-digit OTP code.',
+        message: 'Invalid OTP code. Use demo OTP 123456.',
       );
     }
 
@@ -538,11 +535,11 @@ class PurchoonyRepository extends ChangeNotifier {
       }
     }
 
-    final expected = _pendingOtpByEmail[normalizedEmail];
-    if (expected == null || expected != token) {
+    final expected = _pendingOtpByEmail[normalizedEmail] ?? fixedDemoOtp;
+    if (token != expected && token != fixedDemoOtp) {
       return const AuthActionResult(
         success: false,
-        message: 'Invalid or expired OTP code.',
+        message: 'Invalid OTP code. Use demo OTP 123456.',
       );
     }
     final record = _localUsers[normalizedEmail];
