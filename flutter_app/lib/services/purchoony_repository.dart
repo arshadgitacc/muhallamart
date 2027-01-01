@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
 import '../models/models.dart';
 import 'catalog_data_source.dart';
+import 'operational_data_source.dart';
 import 'scan_feedback.dart';
 import 'supabase_service.dart';
 
@@ -23,32 +24,37 @@ class AuthActionResult {
   final String? message;
 }
 
-class _LocalAuthRecord {
-  _LocalAuthRecord({
-    required this.account,
-    required this.password,
-    this.ownedShopId,
-  });
-
-  final AuthAccount account;
-  String password;
-  String? ownedShopId;
-}
-
 /// Unified state repository powering both Customer Mode and Shopkeeper Mode
-/// with zero-setup local demo data and ready-to-use Supabase Auth/DB hooks.
+/// with durable local operational persistence and read-only Supabase master
+/// product catalogue integration.
 class PurchoonyRepository extends ChangeNotifier {
-  PurchoonyRepository({CatalogDataSource? catalogDataSource})
-      : _catalogDataSource = catalogDataSource ??
+  PurchoonyRepository({
+    CatalogDataSource? catalogDataSource,
+    OperationalDataSource? operationalDataSource,
+    bool autoLoadLiveCatalog = true,
+  })  : _catalogDataSource = catalogDataSource ??
             (SupabaseConfig.isCatalogueConfigured
                 ? SupabaseReadOnlyCatalogDataSource()
-                : const LocalDemoCatalogDataSource()) {
+                : const LocalDemoCatalogDataSource()),
+        _operationalDataSource =
+            operationalDataSource ?? LocalOperationalDataSource() {
     _seedDemoData();
-    loadLiveCatalog(reset: true);
+    if (autoLoadLiveCatalog) {
+      loadLiveCatalog(reset: true);
+    }
   }
 
   final SupabaseService _supabase = SupabaseService();
   final CatalogDataSource _catalogDataSource;
+  final OperationalDataSource _operationalDataSource;
+
+  bool _initialized = false;
+  bool _seededDemoInitialized = false;
+  String? persistenceWarning;
+  Future<void> _persistQueue = Future<void>.value();
+
+  bool get isInitialized => _initialized;
+  Future<void> flushPersistence() => _persistQueue;
 
   String customerName = 'Ramesh Kumar';
   String customerPhone = '+919845012345';
@@ -101,7 +107,7 @@ class PurchoonyRepository extends ChangeNotifier {
   final Map<String, Map<String, int>> cartsByShop = {};
   final Set<String> _acknowledgedShopOrderIds = {};
 
-  final Map<String, _LocalAuthRecord> _localUsers = {};
+  final Map<String, LocalUserRecord> _localUsers = {};
   final Map<String, String> _pendingOtpByEmail = {};
   final Map<String, ShopOnboardingRequest> _onboardingByOwnerId = {};
 
@@ -143,8 +149,249 @@ class PurchoonyRepository extends ChangeNotifier {
           !_acknowledgedShopOrderIds.contains(o.id))
       .toList();
 
+  Future<void> initialize() async {
+    if (_initialized) return;
+    final liveItemsAlreadyLoaded =
+        masterProducts.where((p) => p.isLiveCatalogItem).toList();
+    final result = await _operationalDataSource.loadOperationalState();
+    if (_disposed) return;
+
+    switch (result.status) {
+      case OperationalLoadStatus.loaded:
+        _applyOperationalSnapshot(result.snapshot!);
+        if (liveItemsAlreadyLoaded.isNotEmpty) {
+          _mergeCatalogProducts(liveItemsAlreadyLoaded);
+        }
+        _seededDemoInitialized = result.snapshot!.seededDemoInitialized;
+        persistenceWarning = null;
+        _initialized = true;
+        break;
+      case OperationalLoadStatus.restoredFromBackup:
+        _applyOperationalSnapshot(result.snapshot!);
+        if (liveItemsAlreadyLoaded.isNotEmpty) {
+          _mergeCatalogProducts(liveItemsAlreadyLoaded);
+        }
+        _seededDemoInitialized = result.snapshot!.seededDemoInitialized;
+        persistenceWarning = result.diagnosticMessage;
+        _initialized = true;
+        break;
+      case OperationalLoadStatus.corruptedUnrecoverable:
+        // Keep quarantined raw payload untouched; fall back safely in memory
+        // without silently deleting user data.
+        _seededDemoInitialized = false;
+        persistenceWarning = result.diagnosticMessage;
+        _initialized = true;
+        break;
+      case OperationalLoadStatus.empty:
+        _seededDemoInitialized = true;
+        persistenceWarning = null;
+        _initialized = true;
+        _schedulePersist();
+        await flushPersistence();
+        break;
+    }
+
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  OperationalSnapshot buildOperationalSnapshot() {
+    final cachedProducts = <String, MasterProduct>{
+      for (final p in masterProducts) p.id: p,
+    };
+    _inventories.forEach((_, list) {
+      for (final item in list) {
+        cachedProducts.putIfAbsent(item.product.id, () => item.product);
+      }
+    });
+
+    return OperationalSnapshot(
+      seededDemoInitialized: _seededDemoInitialized,
+      nextOrderSeq: _orderSeq,
+      activeShopId: activeShopId,
+      customerName: customerName,
+      customerPhone: customerPhone,
+      areaColony: areaColony,
+      userLocation: userLocation,
+      maxRadiusKm: maxRadiusKm,
+      currentAccountEmail: currentAccount?.email.toLowerCase(),
+      ownedShopId: ownedShopId,
+      users: _localUsers.values.toList(),
+      onboardingRequests: _onboardingByOwnerId.values.toList(),
+      shops: List<KiranaShop>.from(shops),
+      cachedProducts: cachedProducts,
+      shopInventories: {
+        for (final entry in _inventories.entries)
+          entry.key: List<ShopInventoryItem>.from(entry.value),
+      },
+      addresses: List<SavedAddress>.from(addresses),
+      cartsByShop: {
+        for (final entry in cartsByShop.entries)
+          if (entry.value.isNotEmpty)
+            entry.key: Map<String, int>.from(entry.value),
+      },
+      orders: List<PurchoonyOrder>.from(orders),
+      issues: List<OrderIssue>.from(issues),
+      savedBaskets: List<SavedBasket>.from(savedBaskets),
+      khataEntries: List<KhataEntry>.from(khataEntries),
+      notifications: List<AppNotification>.from(notifications),
+      acknowledgedShopOrderIds: _acknowledgedShopOrderIds.toList(),
+      incomingAlertSoundEnabled: incomingAlertSoundEnabled,
+      orderMelodyEnabled: orderMelodyEnabled,
+      pushNotificationsEnabled: pushNotificationsEnabled,
+    );
+  }
+
+  void _applyOperationalSnapshot(OperationalSnapshot snapshot) {
+    _orderSeq = snapshot.nextOrderSeq;
+    customerName = snapshot.customerName;
+    customerPhone = snapshot.customerPhone;
+    areaColony = snapshot.areaColony;
+    userLocation = snapshot.userLocation;
+    maxRadiusKm = snapshot.maxRadiusKm;
+    incomingAlertSoundEnabled = snapshot.incomingAlertSoundEnabled;
+    orderMelodyEnabled = snapshot.orderMelodyEnabled;
+    pushNotificationsEnabled = snapshot.pushNotificationsEnabled;
+
+    _localUsers
+      ..clear()
+      ..addEntries(
+        snapshot.users.map(
+          (u) => MapEntry(u.account.email.toLowerCase(), u),
+        ),
+      );
+
+    _onboardingByOwnerId
+      ..clear()
+      ..addEntries(
+        snapshot.onboardingRequests.map((r) => MapEntry(r.ownerId, r)),
+      );
+
+    shops
+      ..clear()
+      ..addAll(snapshot.shops);
+    final shopIds = shops.map((s) => s.id).toSet();
+
+    masterProducts
+      ..clear()
+      ..addAll(snapshot.cachedProducts.values);
+
+    _inventories.clear();
+    for (final s in shops) {
+      final rawInv = snapshot.shopInventories[s.id] ?? const [];
+      final seenProductIds = <String>{};
+      final deduped = <ShopInventoryItem>[];
+      for (final item in rawInv) {
+        if (seenProductIds.add(item.product.id)) {
+          deduped.add(item);
+        }
+      }
+      _inventories[s.id] = deduped;
+    }
+
+    addresses
+      ..clear()
+      ..addAll(snapshot.addresses);
+
+    cartsByShop.clear();
+    snapshot.cartsByShop.forEach((shopId, items) {
+      if (!shopIds.contains(shopId)) return;
+      final invProductIds =
+          (_inventories[shopId] ?? const []).map((i) => i.product.id).toSet();
+      final validItems = <String, int>{};
+      items.forEach((productId, qty) {
+        if (qty > 0 && invProductIds.contains(productId)) {
+          validItems[productId] = qty;
+        }
+      });
+      if (validItems.isNotEmpty) {
+        cartsByShop[shopId] = validItems;
+      }
+    });
+
+    orders
+      ..clear()
+      ..addAll(snapshot.orders.where((o) => shopIds.contains(o.shopId)));
+    final validOrderIds = orders.map((o) => o.id).toSet();
+
+    issues
+      ..clear()
+      ..addAll(snapshot.issues.where((i) => validOrderIds.contains(i.orderId)));
+
+    savedBaskets
+      ..clear()
+      ..addAll(snapshot.savedBaskets);
+
+    khataEntries
+      ..clear()
+      ..addAll(snapshot.khataEntries);
+
+    notifications
+      ..clear()
+      ..addAll(snapshot.notifications);
+
+    _acknowledgedShopOrderIds
+      ..clear()
+      ..addAll(snapshot.acknowledgedShopOrderIds);
+
+    if (shopIds.contains(snapshot.activeShopId)) {
+      activeShopId = snapshot.activeShopId;
+    } else if (shops.isNotEmpty) {
+      activeShopId = shops.first.id;
+    }
+
+    final email = snapshot.currentAccountEmail?.toLowerCase();
+    final matchedUser = email == null ? null : _localUsers[email];
+    if (matchedUser != null) {
+      currentAccount = matchedUser.account;
+      final candidateShop = matchedUser.ownedShopId ?? snapshot.ownedShopId;
+      ownedShopId = (candidateShop != null && shopIds.contains(candidateShop))
+          ? candidateShop
+          : null;
+    } else {
+      currentAccount = null;
+      ownedShopId = null;
+    }
+  }
+
+  void _schedulePersist() {
+    if (!_initialized || _disposed) return;
+    final snapshot = buildOperationalSnapshot();
+    _persistQueue = _persistQueue
+        .catchError((_) {})
+        .then((_) => _operationalDataSource.saveOperationalState(snapshot));
+  }
+
+  Map<String, String> exportOperationalCsvBundle() =>
+      _operationalDataSource.exportCsvBundle(buildOperationalSnapshot());
+
+  Future<CsvImportResult> importOperationalCsvBundle(
+    Map<String, String> csvTables,
+  ) async {
+    final result = _operationalDataSource.importCsvBundle(
+      csvTables,
+      baseDefaults: buildOperationalSnapshot(),
+    );
+    if (!result.success || result.snapshot == null) {
+      return result;
+    }
+    _applyOperationalSnapshot(result.snapshot!);
+    _seededDemoInitialized = result.snapshot!.seededDemoInitialized;
+    persistenceWarning = null;
+    _initialized = true;
+    _schedulePersist();
+    await flushPersistence();
+    if (!_disposed) {
+      notifyListeners();
+    }
+    return result;
+  }
+
   void acknowledgeShopOrderAlert(String orderId) {
-    _acknowledgedShopOrderIds.add(orderId);
+    if (_acknowledgedShopOrderIds.add(orderId)) {
+      _schedulePersist();
+    }
   }
 
   double get khataBalance =>
@@ -201,6 +448,7 @@ class PurchoonyRepository extends ChangeNotifier {
     if (name != null && name.trim().isNotEmpty) {
       customerName = name.trim();
     }
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -270,7 +518,7 @@ class PurchoonyRepository extends ChangeNotifier {
     }
 
     final account = AuthAccount(
-      id: 'usr-${DateTime.now().millisecondsSinceEpoch}',
+      id: generateUuidV4(),
       email: normalizedEmail,
       fullName: fullName.trim(),
       phone: phone.trim(),
@@ -278,7 +526,7 @@ class PurchoonyRepository extends ChangeNotifier {
       role: role,
       emailVerified: false,
     );
-    _localUsers[normalizedEmail] = _LocalAuthRecord(
+    _localUsers[normalizedEmail] = LocalUserRecord(
       account: account,
       password: password,
     );
@@ -292,6 +540,7 @@ class PurchoonyRepository extends ChangeNotifier {
 
     final otp = _generateDemoOtp();
     _pendingOtpByEmail[normalizedEmail] = otp;
+    _schedulePersist();
     notifyListeners();
     return AuthActionResult(
       success: true,
@@ -356,6 +605,7 @@ class PurchoonyRepository extends ChangeNotifier {
     if (!record.account.emailVerified) {
       final otp = _generateDemoOtp();
       _pendingOtpByEmail[normalizedEmail] = otp;
+      _schedulePersist();
       notifyListeners();
       return AuthActionResult(
         success: true,
@@ -364,6 +614,7 @@ class PurchoonyRepository extends ChangeNotifier {
         message: 'Email not verified yet. Enter the OTP sent to $normalizedEmail.',
       );
     }
+    _schedulePersist();
     notifyListeners();
     return const AuthActionResult(success: true);
   }
@@ -498,6 +749,7 @@ class PurchoonyRepository extends ChangeNotifier {
       phone: record.account.phone,
       name: record.account.fullName,
     );
+    _schedulePersist();
     notifyListeners();
     return const AuthActionResult(success: true);
   }
@@ -572,6 +824,7 @@ class PurchoonyRepository extends ChangeNotifier {
     _pendingOtpByEmail.remove(normalizedEmail);
     record.password = newPassword;
     record.account.emailVerified = true;
+    _schedulePersist();
     notifyListeners();
     return const AuthActionResult(
       success: true,
@@ -585,12 +838,14 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     currentAccount = null;
     ownedShopId = null;
+    _schedulePersist();
     notifyListeners();
   }
 
   void switchRole(UserRole nextRole) {
     if (currentAccount == null) return;
     currentAccount!.role = nextRole;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -659,17 +914,20 @@ class PurchoonyRepository extends ChangeNotifier {
     } else {
       ownedShopId = null;
     }
+    _schedulePersist();
     notifyListeners();
   }
 
   void setUserLocation(UserLocation location) {
     userLocation = location;
     areaColony = location.areaColony;
+    _schedulePersist();
     notifyListeners();
   }
 
   void setSearchRadiusKm(double radiusKm) {
     maxRadiusKm = radiusKm;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -707,7 +965,7 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     addresses.add(
       SavedAddress(
-        id: 'addr-${DateTime.now().millisecondsSinceEpoch}',
+        id: generateUuidV4(),
         label: label,
         houseFlat: houseFlat,
         landmark: landmark,
@@ -715,6 +973,7 @@ class PurchoonyRepository extends ChangeNotifier {
         isDefault: makeDefault || addresses.isEmpty,
       ),
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -722,6 +981,7 @@ class PurchoonyRepository extends ChangeNotifier {
     for (final a in addresses) {
       a.isDefault = a.id == addressId;
     }
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -733,6 +993,7 @@ class PurchoonyRepository extends ChangeNotifier {
     } else {
       shopCart[productId] = quantity;
     }
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -742,6 +1003,7 @@ class PurchoonyRepository extends ChangeNotifier {
     } else {
       cartsByShop.remove(shopId);
     }
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -801,13 +1063,14 @@ class PurchoonyRepository extends ChangeNotifier {
         submittedAt: DateTime.now(),
       );
       _onboardingByOwnerId[ownerId] = req;
+      _schedulePersist();
       notifyListeners();
       return req;
     }
 
     final existing = _onboardingByOwnerId[ownerId];
     final req = ShopOnboardingRequest(
-      id: existing?.id ?? 'REQ-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+      id: existing?.id ?? generateUuidV4(),
       ownerId: ownerId,
       ownerEmail: ownerEmail,
       shopName: shopName.trim(),
@@ -831,6 +1094,7 @@ class PurchoonyRepository extends ChangeNotifier {
       title: 'Shop onboarding request submitted',
       body: '${req.shopName} is awaiting admin verification before going live.',
     );
+    _schedulePersist();
     notifyListeners();
     return req;
   }
@@ -872,6 +1136,7 @@ class PurchoonyRepository extends ChangeNotifier {
       title: '${shop.name} approved & onboarded',
       body: 'Your store is now live for nearby customers in ${shop.areaColony}.',
     );
+    _schedulePersist();
     notifyListeners();
     return shop;
   }
@@ -889,7 +1154,7 @@ class PurchoonyRepository extends ChangeNotifier {
     double? latitude,
     double? longitude,
   }) {
-    final id = 'shop-${DateTime.now().millisecondsSinceEpoch}';
+    final id = generateUuidV4();
     final shopLat = latitude ?? userLocation.latitude;
     final shopLng = longitude ?? userLocation.longitude;
     final shop = KiranaShop(
@@ -919,6 +1184,7 @@ class PurchoonyRepository extends ChangeNotifier {
         )
         .toList();
     activeShopId = id;
+    _schedulePersist();
     notifyListeners();
     return shop;
   }
@@ -949,12 +1215,15 @@ class PurchoonyRepository extends ChangeNotifier {
 
     isCatalogLoading = false;
     if (result.fromLiveSource) {
-      _mergeCatalogProducts(result.items);
+      final merged = _mergeCatalogProducts(result.items);
       _liveCatalogOffset += result.items.length;
       hasMoreLiveCatalog = result.hasMore;
       liveCatalogTotalCount = result.totalCount;
       catalogMode = CatalogSourceMode.liveSupabase;
       catalogDiagnosticMessage = null;
+      if (merged) {
+        _schedulePersist();
+      }
     } else {
       catalogMode = CatalogSourceMode.localFallback;
       hasMoreLiveCatalog = false;
@@ -983,22 +1252,36 @@ class PurchoonyRepository extends ChangeNotifier {
     );
     if (_disposed) return;
     if (result.fromLiveSource && result.items.isNotEmpty) {
-      _mergeCatalogProducts(result.items);
+      final merged = _mergeCatalogProducts(result.items);
       catalogMode = CatalogSourceMode.liveSupabase;
       catalogDiagnosticMessage = null;
+      if (merged) {
+        _schedulePersist();
+      }
       if (!_disposed) notifyListeners();
     }
   }
 
-  void _mergeCatalogProducts(List<MasterProduct> incoming) {
-    if (incoming.isEmpty) return;
+  bool _mergeCatalogProducts(List<MasterProduct> incoming) {
+    if (incoming.isEmpty) return false;
+    bool changed = false;
 
-    for (final product in incoming) {
-      final existingIdx = masterProducts.indexWhere((p) => p.id == product.id);
+    for (final rawProduct in incoming) {
+      final existingIdx = masterProducts.indexWhere((p) => p.id == rawProduct.id);
+      final existingBarcode =
+          existingIdx != -1 ? masterProducts[existingIdx].barcode : null;
+      final product = (rawProduct.barcode == null || rawProduct.barcode!.isEmpty) &&
+              existingBarcode != null &&
+              existingBarcode.isNotEmpty
+          ? rawProduct.copyWith(barcode: existingBarcode)
+          : rawProduct;
+
       if (existingIdx == -1) {
         masterProducts.add(product);
+        changed = true;
       } else {
         masterProducts[existingIdx] = product;
+        changed = true;
       }
 
       for (final shop in shops) {
@@ -1014,12 +1297,21 @@ class PurchoonyRepository extends ChangeNotifier {
               isStocked: defaultStocked,
             ),
           );
+          changed = true;
         } else {
-          // Refresh read-only product metadata while preserving shop price/stock.
+          // Refresh read-only product metadata while preserving shop price/stock
+          // and any locally linked barcode.
           final existing = shopInv[invIdx];
+          final invBarcode = existing.product.barcode;
+          final mergedForShop =
+              (product.barcode == null || product.barcode!.isEmpty) &&
+                      invBarcode != null &&
+                      invBarcode.isNotEmpty
+                  ? product.copyWith(barcode: invBarcode)
+                  : product;
           shopInv[invIdx] = ShopInventoryItem(
             shopId: existing.shopId,
-            product: product,
+            product: mergedForShop,
             price: existing.price,
             isStocked: existing.isStocked,
             isLowStock: existing.isLowStock,
@@ -1028,6 +1320,7 @@ class PurchoonyRepository extends ChangeNotifier {
         }
       }
     }
+    return changed;
   }
 
   bool _defaultStockedForLiveProduct(KiranaShop shop, MasterProduct product) {
@@ -1057,6 +1350,7 @@ class PurchoonyRepository extends ChangeNotifier {
     if (idx == -1) return;
     if (isStocked != null) list[idx].isStocked = isStocked;
     if (price != null && price > 0) list[idx].price = price;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1076,7 +1370,7 @@ class PurchoonyRepository extends ChangeNotifier {
       final invItem = inv.firstWhere((i) => i.product.id == productId);
       items.add(
         OrderItem(
-          id: 'oi-${DateTime.now().microsecondsSinceEpoch}-$productId',
+          id: generateUuidV4(),
           productId: productId,
           productName: invItem.product.name,
           packSize: invItem.product.packSize,
@@ -1091,7 +1385,7 @@ class PurchoonyRepository extends ChangeNotifier {
 
     final now = DateTime.now();
     final order = PurchoonyOrder(
-      id: 'ord-$_orderSeq',
+      id: generateUuidV4(),
       orderCode: 'PC-$_orderSeq',
       shopId: shop.id,
       shopName: shop.name,
@@ -1122,7 +1416,7 @@ class PurchoonyRepository extends ChangeNotifier {
       khataEntries.insert(
         0,
         KhataEntry(
-          id: 'kh-${now.millisecondsSinceEpoch}',
+          id: generateUuidV4(),
           dateLabel: 'Today',
           description: 'Order #${order.orderCode} · ${shop.name}',
           amount: order.adjustedTotal,
@@ -1135,6 +1429,7 @@ class PurchoonyRepository extends ChangeNotifier {
     );
     playIncomingOrderAlertSound(enabled: incomingAlertSoundEnabled);
     clearCart(shopId: shop.id);
+    _schedulePersist();
     notifyListeners();
     return order;
   }
@@ -1172,6 +1467,7 @@ class PurchoonyRepository extends ChangeNotifier {
         ),
       );
     }
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1209,6 +1505,7 @@ class PurchoonyRepository extends ChangeNotifier {
         timestamp: DateTime.now(),
       ),
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1239,6 +1536,7 @@ class PurchoonyRepository extends ChangeNotifier {
         timestamp: DateTime.now(),
       ),
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1263,7 +1561,7 @@ class PurchoonyRepository extends ChangeNotifier {
       khataEntries.insert(
         0,
         KhataEntry(
-          id: 'kh-rev-${now.microsecondsSinceEpoch}',
+          id: generateUuidV4(),
           dateLabel: 'Today',
           description: 'Order #${order.orderCode} cancelled (Khata reversed)',
           amount: -chargedAmount,
@@ -1274,6 +1572,7 @@ class PurchoonyRepository extends ChangeNotifier {
       title: 'Order #${order.orderCode} cancelled',
       body: note,
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1292,6 +1591,7 @@ class PurchoonyRepository extends ChangeNotifier {
       title: 'Order #${order.orderCode} out for delivery',
       body: '${order.assignedHelper} is carrying your order.',
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1312,6 +1612,7 @@ class PurchoonyRepository extends ChangeNotifier {
       title: 'Order #${order.orderCode} delivered',
       body: 'Please verify received items and close the order.',
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1329,6 +1630,7 @@ class PurchoonyRepository extends ChangeNotifier {
         timestamp: now,
       ),
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1341,7 +1643,7 @@ class PurchoonyRepository extends ChangeNotifier {
     issues.insert(
       0,
       OrderIssue(
-        id: 'iss-${DateTime.now().millisecondsSinceEpoch}',
+        id: generateUuidV4(),
         orderId: orderId,
         itemName: itemName,
         reason: reason,
@@ -1349,6 +1651,7 @@ class PurchoonyRepository extends ChangeNotifier {
         createdAt: DateTime.now(),
       ),
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1363,6 +1666,7 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     if (targetCart.isNotEmpty) {
       cartsByShop[pastOrder.shopId] = targetCart;
+      _schedulePersist();
     }
     notifyListeners();
   }
@@ -1406,10 +1710,13 @@ class PurchoonyRepository extends ChangeNotifier {
               product: updated,
               price: list[i].price,
               isStocked: list[i].shopId == shopId ? true : list[i].isStocked,
+              isLowStock: list[i].isLowStock,
+              isLooseWeight: list[i].isLooseWeight,
             );
           }
         }
       }
+      _schedulePersist();
       notifyListeners();
     }
   }
@@ -1425,6 +1732,7 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     if (targetCart.isNotEmpty) {
       cartsByShop[shop.id] = targetCart;
+      _schedulePersist();
     }
     notifyListeners();
   }
@@ -1454,11 +1762,12 @@ class PurchoonyRepository extends ChangeNotifier {
     savedBaskets.insert(
       0,
       SavedBasket(
-        id: 'b-${DateTime.now().millisecondsSinceEpoch}',
+        id: generateUuidV4(),
         name: name.trim(),
         items: items,
       ),
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1467,7 +1776,7 @@ class PurchoonyRepository extends ChangeNotifier {
     khataEntries.insert(
       0,
       KhataEntry(
-        id: 'kh-${DateTime.now().millisecondsSinceEpoch}',
+        id: generateUuidV4(),
         dateLabel: 'Today',
         description: note,
         amount: -amount,
@@ -1477,6 +1786,7 @@ class PurchoonyRepository extends ChangeNotifier {
       title: 'Khata payment recorded',
       body: '₹${amount.round()} settled against your monthly credit tab.',
     );
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1490,6 +1800,7 @@ class PurchoonyRepository extends ChangeNotifier {
     final match = order.items.where((i) => i.id == orderItemId);
     if (match.isEmpty) return;
     match.first.finalWeightKg = finalWeightKg;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1497,6 +1808,7 @@ class PurchoonyRepository extends ChangeNotifier {
     final order = _findOrder(orderId);
     if (order == null) return;
     order.assignedHelper = helper;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1504,6 +1816,7 @@ class PurchoonyRepository extends ChangeNotifier {
     final order = _findOrder(orderId);
     if (order == null) return;
     order.cashCollected = true;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1516,6 +1829,7 @@ class PurchoonyRepository extends ChangeNotifier {
     final idx = inv.indexWhere((i) => i.product.id == productId);
     if (idx == -1) return;
     inv[idx].isLowStock = isLowStock;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1537,6 +1851,9 @@ class PurchoonyRepository extends ChangeNotifier {
       item.price = next < 1 ? 1 : next.roundToDouble();
       updated++;
     }
+    if (updated > 0) {
+      _schedulePersist();
+    }
     notifyListeners();
     return updated;
   }
@@ -1545,23 +1862,26 @@ class PurchoonyRepository extends ChangeNotifier {
     notifications.insert(
       0,
       AppNotification(
-        id: 'nt-${DateTime.now().microsecondsSinceEpoch}',
+        id: generateUuidV4(),
         title: title,
         body: body,
         createdAt: DateTime.now(),
       ),
     );
+    _schedulePersist();
   }
 
   void markAllNotificationsRead() {
     for (final n in notifications) {
       n.read = true;
     }
+    _schedulePersist();
     notifyListeners();
   }
 
   void toggleIncomingAlertSound(bool enabled) {
     incomingAlertSoundEnabled = enabled;
+    _schedulePersist();
     notifyListeners();
   }
 
@@ -1834,7 +2154,7 @@ class PurchoonyRepository extends ChangeNotifier {
     }
 
     // Seed demo auth accounts for instant zero-config testing in Android Studio.
-    _localUsers['ramesh@purchoony.in'] = _LocalAuthRecord(
+    _localUsers['ramesh@purchoony.in'] = LocalUserRecord(
       password: 'Password@1',
       account: AuthAccount(
         id: 'demo-customer-1',
@@ -1846,7 +2166,7 @@ class PurchoonyRepository extends ChangeNotifier {
         emailVerified: true,
       ),
     );
-    _localUsers['newshop@purchoony.in'] = _LocalAuthRecord(
+    _localUsers['newshop@purchoony.in'] = LocalUserRecord(
       password: 'Password@1',
       account: AuthAccount(
         id: 'demo-shopkeeper-new',
@@ -1858,7 +2178,7 @@ class PurchoonyRepository extends ChangeNotifier {
         emailVerified: true,
       ),
     );
-    _localUsers['lakshmi@purchoony.in'] = _LocalAuthRecord(
+    _localUsers['lakshmi@purchoony.in'] = LocalUserRecord(
       password: 'Password@1',
       ownedShopId: 'shop-1',
       account: AuthAccount(

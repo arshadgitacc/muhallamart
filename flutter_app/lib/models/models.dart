@@ -63,6 +63,28 @@ class AuthAccount {
   String areaColony;
   UserRole role;
   bool emailVerified;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'email': email,
+        'full_name': fullName,
+        'phone': phone,
+        'area_colony': areaColony,
+        'role': role.name,
+        'email_verified': emailVerified,
+      };
+
+  factory AuthAccount.fromJson(Map<String, dynamic> json) => AuthAccount(
+        id: json['id'] as String,
+        email: json['email'] as String,
+        fullName: json['full_name'] as String? ?? '',
+        phone: json['phone'] as String? ?? '',
+        areaColony: json['area_colony'] as String? ?? '',
+        role: (json['role'] as String?) == 'shopkeeper'
+            ? UserRole.shopkeeper
+            : UserRole.customer,
+        emailVerified: json['email_verified'] as bool? ?? false,
+      );
 }
 
 class ShopOnboardingRequest {
@@ -107,6 +129,55 @@ class ShopOnboardingRequest {
   String? adminNotes;
   DateTime submittedAt;
   DateTime? reviewedAt;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'owner_id': ownerId,
+        'owner_email': ownerEmail,
+        'shop_name': shopName,
+        'owner_name': ownerName,
+        'phone': phone,
+        'street_landmark': streetLandmark,
+        'area_colony': areaColony,
+        'open_time': openTime,
+        'close_time': closeTime,
+        'min_order_amount': minOrderAmount,
+        'categories': categories,
+        'latitude': latitude,
+        'longitude': longitude,
+        'business_notes': businessNotes,
+        'status': status.dbValue,
+        'admin_notes': adminNotes,
+        'submitted_at': submittedAt.toIso8601String(),
+        'reviewed_at': reviewedAt?.toIso8601String(),
+      };
+
+  factory ShopOnboardingRequest.fromJson(Map<String, dynamic> json) =>
+      ShopOnboardingRequest(
+        id: json['id'] as String,
+        ownerId: json['owner_id'] as String,
+        ownerEmail: json['owner_email'] as String? ?? '',
+        shopName: json['shop_name'] as String? ?? '',
+        ownerName: json['owner_name'] as String? ?? '',
+        phone: json['phone'] as String? ?? '',
+        streetLandmark: json['street_landmark'] as String? ?? '',
+        areaColony: json['area_colony'] as String? ?? '',
+        openTime: json['open_time'] as String? ?? '7:00 AM',
+        closeTime: json['close_time'] as String? ?? '10:00 PM',
+        minOrderAmount: (json['min_order_amount'] as num?)?.toDouble() ?? 0,
+        categories: (json['categories'] as List?)?.whereType<String>().toList() ??
+            const [],
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
+        businessNotes: json['business_notes'] as String? ?? '',
+        status: ShopOnboardingStatusLabel.fromDb(json['status'] as String?),
+        adminNotes: json['admin_notes'] as String?,
+        submittedAt:
+            DateTime.tryParse('${json['submitted_at']}') ?? DateTime.now(),
+        reviewedAt: json['reviewed_at'] != null
+            ? DateTime.tryParse('${json['reviewed_at']}')
+            : null,
+      );
 }
 
 enum OrderStatus {
@@ -163,6 +234,13 @@ extension OrderStatusLabel on OrderStatus {
       case OrderStatus.cancelled:
         return 'cancelled';
     }
+  }
+
+  static OrderStatus fromDb(String? raw) {
+    for (final value in OrderStatus.values) {
+      if (value.dbValue == raw || value.name == raw) return value;
+    }
+    return OrderStatus.placed;
   }
 }
 
@@ -233,6 +311,23 @@ class SavedBasketItem {
   final String packSize;
   final int quantity;
   final double price;
+
+  Map<String, dynamic> toJson() => {
+        'product_id': productId,
+        'product_name': productName,
+        'pack_size': packSize,
+        'quantity': quantity,
+        'price': price,
+      };
+
+  factory SavedBasketItem.fromJson(Map<String, dynamic> json) =>
+      SavedBasketItem(
+        productId: json['product_id'] as String,
+        productName: json['product_name'] as String? ?? '',
+        packSize: json['pack_size'] as String? ?? '',
+        quantity: (json['quantity'] as num?)?.toInt() ?? 1,
+        price: (json['price'] as num?)?.toDouble() ?? 0,
+      );
 }
 
 class SavedBasket {
@@ -247,6 +342,21 @@ class SavedBasket {
   final List<SavedBasketItem> items;
 
   double get total => items.fold<double>(0, (sum, i) => sum + i.price * i.quantity);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'items': items.map((i) => i.toJson()).toList(),
+      };
+
+  factory SavedBasket.fromJson(Map<String, dynamic> json) => SavedBasket(
+        id: json['id'] as String,
+        name: json['name'] as String? ?? '',
+        items: (json['items'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(SavedBasketItem.fromJson)
+            .toList(),
+      );
 }
 
 class KhataEntry {
@@ -261,6 +371,20 @@ class KhataEntry {
   final String dateLabel;
   final String description;
   final double amount; // positive = credit charge, negative = payment received
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'date_label': dateLabel,
+        'description': description,
+        'amount': amount,
+      };
+
+  factory KhataEntry.fromJson(Map<String, dynamic> json) => KhataEntry(
+        id: json['id'] as String,
+        dateLabel: json['date_label'] as String? ?? '',
+        description: json['description'] as String? ?? '',
+        amount: (json['amount'] as num?)?.toDouble() ?? 0,
+      );
 }
 
 class AppNotification {
@@ -277,6 +401,24 @@ class AppNotification {
   final String body;
   final DateTime createdAt;
   bool read;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'body': body,
+        'created_at': createdAt.toIso8601String(),
+        'read': read,
+      };
+
+  factory AppNotification.fromJson(Map<String, dynamic> json) =>
+      AppNotification(
+        id: json['id'] as String,
+        title: json['title'] as String? ?? '',
+        body: json['body'] as String? ?? '',
+        createdAt:
+            DateTime.tryParse('${json['created_at']}') ?? DateTime.now(),
+        read: json['read'] as bool? ?? false,
+      );
 }
 
 class UserLocation {
@@ -293,6 +435,24 @@ class UserLocation {
   final double longitude;
   final LocationSource source;
   final double? accuracyMeters;
+
+  Map<String, dynamic> toJson() => {
+        'area_colony': areaColony,
+        'latitude': latitude,
+        'longitude': longitude,
+        'source': source.name,
+        'accuracy_meters': accuracyMeters,
+      };
+
+  factory UserLocation.fromJson(Map<String, dynamic> json) => UserLocation(
+        areaColony: json['area_colony'] as String? ?? 'Indiranagar, 4th Block',
+        latitude: (json['latitude'] as num?)?.toDouble() ?? 12.9719,
+        longitude: (json['longitude'] as num?)?.toDouble() ?? 77.6412,
+        source: (json['source'] as String?) == LocationSource.gps.name
+            ? LocationSource.gps
+            : LocationSource.manual,
+        accuracyMeters: (json['accuracy_meters'] as num?)?.toDouble(),
+      );
 }
 
 class SavedAddress {
@@ -317,6 +477,28 @@ class SavedAddress {
   bool isDefault;
 
   String get fullLine => '$houseFlat, $landmark';
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'house_flat': houseFlat,
+        'landmark': landmark,
+        'area_colony': areaColony,
+        'latitude': latitude,
+        'longitude': longitude,
+        'is_default': isDefault,
+      };
+
+  factory SavedAddress.fromJson(Map<String, dynamic> json) => SavedAddress(
+        id: json['id'] as String,
+        label: json['label'] as String? ?? 'Home',
+        houseFlat: json['house_flat'] as String? ?? '',
+        landmark: json['landmark'] as String? ?? '',
+        areaColony: json['area_colony'] as String? ?? '',
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
+        isDefault: json['is_default'] as bool? ?? false,
+      );
 }
 
 class KiranaShop {
@@ -357,6 +539,49 @@ class KiranaShop {
   final double deliveryRadiusKm;
   final int etaMinutes;
   final String storefrontPhoto;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'owner_name': ownerName,
+        'phone': phone,
+        'street_landmark': streetLandmark,
+        'area_colony': areaColony,
+        'walk_distance_label': walkDistanceLabel,
+        'open_time': openTime,
+        'close_time': closeTime,
+        'min_order_amount': minOrderAmount,
+        'categories': categories,
+        'latitude': latitude,
+        'longitude': longitude,
+        'is_open': isOpen,
+        'delivery_radius_km': deliveryRadiusKm,
+        'eta_minutes': etaMinutes,
+        'storefront_photo': storefrontPhoto,
+      };
+
+  factory KiranaShop.fromJson(Map<String, dynamic> json) => KiranaShop(
+        id: json['id'] as String,
+        name: json['name'] as String? ?? '',
+        ownerName: json['owner_name'] as String? ?? '',
+        phone: json['phone'] as String? ?? '',
+        streetLandmark: json['street_landmark'] as String? ?? '',
+        areaColony: json['area_colony'] as String? ?? '',
+        walkDistanceLabel: json['walk_distance_label'] as String? ?? '',
+        openTime: json['open_time'] as String? ?? '7:00 AM',
+        closeTime: json['close_time'] as String? ?? '10:00 PM',
+        minOrderAmount: (json['min_order_amount'] as num?)?.toDouble() ?? 0,
+        categories: (json['categories'] as List?)?.whereType<String>().toList() ??
+            const [],
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
+        isOpen: json['is_open'] as bool? ?? true,
+        deliveryRadiusKm:
+            (json['delivery_radius_km'] as num?)?.toDouble() ?? 2.0,
+        etaMinutes: (json['eta_minutes'] as num?)?.toInt() ?? 15,
+        storefrontPhoto:
+            json['storefront_photo'] as String? ?? 'assets/products/oil.jpg',
+      );
 
   String get openStatusText =>
       isOpen ? 'Open · Closes $closeTime' : 'Closed · Opens $openTime';
@@ -534,6 +759,60 @@ class MasterProduct {
       isLiveCatalogItem: isLiveCatalogItem,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'slug': slug,
+        'sku': sku,
+        'barcode_ean': barcode,
+        'category_id': categoryId,
+        'brand_id': brandId,
+        'name': name,
+        'brand': brand,
+        'category': category,
+        'weight_label': packSize,
+        'net_weight_value': netWeightValue,
+        'net_weight_unit': netWeightUnit,
+        'default_mrp': mrp,
+        'default_price': defaultPrice ?? mrp,
+        'is_veg': isVeg,
+        'tagline': tagline,
+        'description': contents,
+        'ingredients': ingredients,
+        'badge': badge,
+        'image_url': imageUrl,
+        'search_tags': searchTags,
+        'is_active': isActive,
+        'is_live_catalog_item': isLiveCatalogItem,
+      };
+
+  factory MasterProduct.fromJson(Map<String, dynamic> json) => MasterProduct(
+        id: json['id'] as String,
+        slug: json['slug'] as String?,
+        sku: json['sku'] as String?,
+        barcode: json['barcode_ean'] as String?,
+        categoryId: json['category_id'] as String?,
+        brandId: json['brand_id'] as String?,
+        name: json['name'] as String? ?? 'Unnamed Product',
+        brand: json['brand'] as String? ?? '',
+        category: json['category'] as String? ?? 'Groceries',
+        packSize: json['weight_label'] as String? ?? '',
+        netWeightValue: (json['net_weight_value'] as num?)?.toDouble(),
+        netWeightUnit: json['net_weight_unit'] as String?,
+        mrp: (json['default_mrp'] as num?)?.toDouble() ?? 0,
+        defaultPrice: (json['default_price'] as num?)?.toDouble(),
+        isVeg: json['is_veg'] as bool? ?? true,
+        tagline: json['tagline'] as String?,
+        contents: json['description'] as String? ?? '',
+        ingredients: json['ingredients'] as String?,
+        badge: json['badge'] as String?,
+        imageUrl: sanitizeImageUrl(json['image_url'] as String?),
+        searchTags:
+            (json['search_tags'] as List?)?.whereType<String>().toList() ??
+                const [],
+        isActive: json['is_active'] as bool? ?? true,
+        isLiveCatalogItem: json['is_live_catalog_item'] as bool? ?? false,
+      );
 }
 
 class ShopInventoryItem {
@@ -552,6 +831,15 @@ class ShopInventoryItem {
   bool isStocked;
   bool isLowStock;
   bool isLooseWeight;
+
+  Map<String, dynamic> toJson() => {
+        'shop_id': shopId,
+        'product_id': product.id,
+        'price': price,
+        'is_stocked': isStocked,
+        'is_low_stock': isLowStock,
+        'is_loose_weight': isLooseWeight,
+      };
 }
 
 class OrderItem {
@@ -602,6 +890,51 @@ class OrderItem {
   }
 
   double get originalLineTotal => unitPrice * quantity;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'product_id': productId,
+        'product_name': productName,
+        'pack_size': packSize,
+        'unit_price': unitPrice,
+        'quantity': quantity,
+        'barcode': barcode,
+        'is_loose_weight': isLooseWeight,
+        'final_weight_kg': finalWeightKg,
+        'availability': availability.name,
+        'missing_stage': missingStage?.name,
+        'substitute_name': substituteName,
+        'substitute_price': substitutePrice,
+        'customer_choice': customerChoice.name,
+      };
+
+  factory OrderItem.fromJson(Map<String, dynamic> json) => OrderItem(
+        id: json['id'] as String,
+        productId: json['product_id'] as String,
+        productName: json['product_name'] as String? ?? '',
+        packSize: json['pack_size'] as String? ?? '',
+        unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0,
+        quantity: (json['quantity'] as num?)?.toInt() ?? 1,
+        barcode: json['barcode'] as String?,
+        isLooseWeight: json['is_loose_weight'] as bool? ?? false,
+        finalWeightKg: (json['final_weight_kg'] as num?)?.toDouble(),
+        availability: ItemAvailability.values.firstWhere(
+          (e) => e.name == json['availability'],
+          orElse: () => ItemAvailability.pending,
+        ),
+        missingStage: json['missing_stage'] == null
+            ? null
+            : MissingStage.values.firstWhere(
+                (e) => e.name == json['missing_stage'],
+                orElse: () => MissingStage.review,
+              ),
+        substituteName: json['substitute_name'] as String?,
+        substitutePrice: (json['substitute_price'] as num?)?.toDouble(),
+        customerChoice: CustomerMissingChoice.values.firstWhere(
+          (e) => e.name == json['customer_choice'],
+          orElse: () => CustomerMissingChoice.pending,
+        ),
+      );
 }
 
 class OrderStatusLog {
@@ -614,6 +947,18 @@ class OrderStatusLog {
   final OrderStatus status;
   final String note;
   final DateTime timestamp;
+
+  Map<String, dynamic> toJson() => {
+        'status': status.dbValue,
+        'note': note,
+        'timestamp': timestamp.toIso8601String(),
+      };
+
+  factory OrderStatusLog.fromJson(Map<String, dynamic> json) => OrderStatusLog(
+        status: OrderStatusLabel.fromDb(json['status'] as String?),
+        note: json['note'] as String? ?? '',
+        timestamp: DateTime.tryParse('${json['timestamp']}') ?? DateTime.now(),
+      );
 }
 
 class OrderIssue {
@@ -632,6 +977,27 @@ class OrderIssue {
   final IssueReason reason;
   final String note;
   final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'order_id': orderId,
+        'item_name': itemName,
+        'reason': reason.name,
+        'note': note,
+        'created_at': createdAt.toIso8601String(),
+      };
+
+  factory OrderIssue.fromJson(Map<String, dynamic> json) => OrderIssue(
+        id: json['id'] as String,
+        orderId: json['order_id'] as String,
+        itemName: json['item_name'] as String? ?? '',
+        reason: IssueReason.values.firstWhere(
+          (e) => e.name == json['reason'],
+          orElse: () => IssueReason.other,
+        ),
+        note: json['note'] as String? ?? '',
+        createdAt: DateTime.tryParse('${json['created_at']}') ?? DateTime.now(),
+      );
 }
 
 class PurchoonyOrder {
@@ -691,4 +1057,70 @@ class PurchoonyOrder {
 
   int get missingCount =>
       items.where((i) => i.availability == ItemAvailability.missing).length;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'order_code': orderCode,
+        'shop_id': shopId,
+        'shop_name': shopName,
+        'shop_phone': shopPhone,
+        'customer_name': customerName,
+        'customer_phone': customerPhone,
+        'delivery_address': deliveryAddress,
+        'delivery_note': deliveryNote,
+        'items': items.map((i) => i.toJson()).toList(),
+        'status': status.dbValue,
+        'placed_at': placedAt.toIso8601String(),
+        'logs': logs.map((l) => l.toJson()).toList(),
+        'delivery_rating': deliveryRating,
+        'delivered_at': deliveredAt?.toIso8601String(),
+        'closed_at': closedAt?.toIso8601String(),
+        'delivery_slot': deliverySlot.name,
+        'payment_method': paymentMethod.name,
+        'voice_or_list_note': voiceOrListNote,
+        'slip_photo_path': slipPhotoPath,
+        'assigned_helper': assignedHelper,
+        'cash_collected': cashCollected,
+      };
+
+  factory PurchoonyOrder.fromJson(Map<String, dynamic> json) => PurchoonyOrder(
+        id: json['id'] as String,
+        orderCode: json['order_code'] as String? ?? '',
+        shopId: json['shop_id'] as String,
+        shopName: json['shop_name'] as String? ?? '',
+        shopPhone: json['shop_phone'] as String? ?? '',
+        customerName: json['customer_name'] as String? ?? '',
+        customerPhone: json['customer_phone'] as String? ?? '',
+        deliveryAddress: json['delivery_address'] as String? ?? '',
+        deliveryNote: json['delivery_note'] as String? ?? '',
+        items: (json['items'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(OrderItem.fromJson)
+            .toList(),
+        status: OrderStatusLabel.fromDb(json['status'] as String?),
+        placedAt: DateTime.tryParse('${json['placed_at']}') ?? DateTime.now(),
+        logs: (json['logs'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(OrderStatusLog.fromJson)
+            .toList(),
+        deliveryRating: (json['delivery_rating'] as num?)?.toInt(),
+        deliveredAt: json['delivered_at'] != null
+            ? DateTime.tryParse('${json['delivered_at']}')
+            : null,
+        closedAt: json['closed_at'] != null
+            ? DateTime.tryParse('${json['closed_at']}')
+            : null,
+        deliverySlot: DeliverySlot.values.firstWhere(
+          (e) => e.name == json['delivery_slot'],
+          orElse: () => DeliverySlot.deliverNow,
+        ),
+        paymentMethod: PaymentMethod.values.firstWhere(
+          (e) => e.name == json['payment_method'],
+          orElse: () => PaymentMethod.cod,
+        ),
+        voiceOrListNote: json['voice_or_list_note'] as String? ?? '',
+        slipPhotoPath: json['slip_photo_path'] as String?,
+        assignedHelper: json['assigned_helper'] as String? ?? 'Owner (Self)',
+        cashCollected: json['cash_collected'] as bool? ?? false,
+      );
 }

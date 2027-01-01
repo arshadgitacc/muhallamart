@@ -21,22 +21,40 @@ Future<void> main() async {
     );
   }
 
-  runApp(const PurchoonyApp());
+  final repo = PurchoonyRepository();
+  await repo.initialize();
+
+  runApp(PurchoonyApp(repo: repo));
 }
 
 class PurchoonyApp extends StatefulWidget {
-  const PurchoonyApp({super.key});
+  const PurchoonyApp({super.key, this.repo});
+
+  final PurchoonyRepository? repo;
 
   @override
   State<PurchoonyApp> createState() => _PurchoonyAppState();
 }
 
 class _PurchoonyAppState extends State<PurchoonyApp> {
-  final PurchoonyRepository _repo = PurchoonyRepository();
+  late final PurchoonyRepository _repo;
+  late final bool _ownsRepo;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsRepo = widget.repo == null;
+    _repo = widget.repo ?? PurchoonyRepository();
+    if (_ownsRepo && !_repo.isInitialized) {
+      _repo.initialize();
+    }
+  }
 
   @override
   void dispose() {
-    _repo.dispose();
+    if (_ownsRepo) {
+      _repo.dispose();
+    }
     super.dispose();
   }
 
