@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/supabase_config.dart';
 import 'models/models.dart';
+import 'screens/admin_approval_screen.dart';
 import 'screens/auth_screen.dart';
 import 'screens/customer_shell.dart';
 import 'screens/shop_registration_screen.dart';
@@ -66,6 +67,11 @@ class _PurchoonyAppState extends State<PurchoonyApp> {
         Widget home;
         if (!_repo.isSignedIn || !_repo.isEmailVerified) {
           home = AuthScreen(repo: _repo);
+        } else if (_repo.currentAccount?.email.toLowerCase() == 'admin@purchoony.in') {
+          home = AdminApprovalScreen(
+            repo: _repo,
+            onExitAdminMode: () => _repo.signOut(),
+          );
         } else if (_repo.activeRole == UserRole.customer) {
           home = CustomerShell(
             repo: _repo,

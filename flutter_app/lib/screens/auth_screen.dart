@@ -447,6 +447,15 @@ class _AuthScreenState extends State<AuthScreen> {
                                     : () => _quickDemoSignIn('lakshmi@purchoony.in'),
                                 child: const Text('Approved Shop'),
                               ),
+                              OutlinedButton(
+                                onPressed: _isBusy
+                                    ? null
+                                    : () => _quickDemoSignIn('admin@purchoony.in'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF1E293B),
+                                ),
+                                child: const Text('Admin Panel'),
+                              ),
                             ],
                           ),
                         ],

@@ -1141,6 +1141,73 @@ class PurchoonyRepository extends ChangeNotifier {
     return shop;
   }
 
+  List<ShopOnboardingRequest> get allOnboardingRequests =>
+      _onboardingByOwnerId.values.toList();
+
+  Future<void> adminApproveShopRequest(String requestId, {String? adminNotes}) async {
+    ShopOnboardingRequest? targetReq;
+    for (final req in _onboardingByOwnerId.values) {
+      if (req.id == requestId) {
+        targetReq = req;
+        break;
+      }
+    }
+    if (targetReq == null) return;
+
+    final shop = registerShop(
+      name: targetReq.shopName,
+      ownerName: targetReq.ownerName,
+      phone: targetReq.phone,
+      streetLandmark: targetReq.streetLandmark,
+      area: targetReq.areaColony,
+      openTime: targetReq.openTime,
+      closeTime: targetReq.closeTime,
+      minOrderAmount: targetReq.minOrderAmount,
+      categories: targetReq.categories,
+      latitude: targetReq.latitude,
+      longitude: targetReq.longitude,
+    );
+
+    targetReq.status = ShopOnboardingStatus.approved;
+    targetReq.reviewedAt = DateTime.now();
+    targetReq.adminNotes = adminNotes ?? 'Approved via Local Admin Panel.';
+
+    _localUsers.forEach((email, record) {
+      if (record.account.id == targetReq!.ownerId) {
+        record.ownedShopId = shop.id;
+      }
+    });
+
+    pushNotification(
+      title: '${shop.name} approved & now live',
+      body: 'Admin approved ${targetReq.shopName} in ${targetReq.areaColony}.',
+    );
+    _schedulePersist();
+    notifyListeners();
+  }
+
+  Future<void> adminRejectShopRequest(String requestId, {String? notes}) async {
+    ShopOnboardingRequest? targetReq;
+    for (final req in _onboardingByOwnerId.values) {
+      if (req.id == requestId) {
+        targetReq = req;
+        break;
+      }
+    }
+    if (targetReq == null) return;
+
+    targetReq.status = ShopOnboardingStatus.rejected;
+    targetReq.reviewedAt = DateTime.now();
+    targetReq.adminNotes = notes ?? 'Application rejected. Please update details.';
+
+    pushNotification(
+      title: '${targetReq.shopName} application rejected',
+      body: notes ?? 'Please review requested changes and resubmit.',
+    );
+    _schedulePersist();
+    notifyListeners();
+  }
+
   KiranaShop registerShop({
     required String name,
     required String ownerName,
@@ -2186,6 +2253,18 @@ class PurchoonyRepository extends ChangeNotifier {
         email: 'lakshmi@purchoony.in',
         fullName: 'Venkatesh Rao',
         phone: '+919845067890',
+        areaColony: areaColony,
+        role: UserRole.shopkeeper,
+        emailVerified: true,
+      ),
+    );
+    _localUsers['admin@purchoony.in'] = LocalUserRecord(
+      password: 'Password@1',
+      account: AuthAccount(
+        id: 'demo-admin-1',
+        email: 'admin@purchoony.in',
+        fullName: 'Purchoony Admin',
+        phone: '+919999999999',
         areaColony: areaColony,
         role: UserRole.shopkeeper,
         emailVerified: true,
