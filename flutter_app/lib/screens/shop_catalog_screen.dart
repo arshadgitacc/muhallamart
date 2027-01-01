@@ -8,6 +8,7 @@ import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'cart_checkout_screen.dart';
 import 'multi_cart_screen.dart';
+import 'product_details_screen.dart';
 
 /// Screen 03 — Shop Catalog & Basket (respects per-shop stocked items)
 class ShopCatalogScreen extends StatefulWidget {
@@ -207,6 +208,17 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
                     return _CatalogRow(
                       item: item,
                       quantity: qty,
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => ProductDetailsScreen(
+                              repo: widget.repo,
+                              shop: widget.shop,
+                              item: item,
+                            ),
+                          ),
+                        );
+                      },
                       onChangeQty: (next) =>
                           widget.repo.setCartQuantity(widget.shop.id, item.product.id, next),
                     );
@@ -274,21 +286,26 @@ class _CatalogRow extends StatelessWidget {
     required this.item,
     required this.quantity,
     required this.onChangeQty,
+    this.onTap,
   });
 
   final ShopInventoryItem item;
   final int quantity;
   final ValueChanged<int> onChangeQty;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final stocked = item.isStocked;
     return Card(
       color: stocked ? Colors.white : const Color(0xFFF4F4F5),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
             ProductThumbnail(
               name: item.product.name,
               imageUrl: item.product.imageUrl,
@@ -366,6 +383,7 @@ class _CatalogRow extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }
