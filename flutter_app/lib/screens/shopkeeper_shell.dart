@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
+import 'notifications_sheet.dart';
 import 'shop_cash_history_screen.dart';
 import 'shopkeeper_inventory_screen.dart';
 import 'shopkeeper_packing_screen.dart';
@@ -52,6 +53,15 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
               ],
             ),
             actions: [
+              IconButton(
+                tooltip: 'Order alerts',
+                onPressed: () => showNotificationsSheet(context, widget.repo),
+                icon: Badge(
+                  isLabelVisible: widget.repo.unreadNotificationCount > 0,
+                  label: Text('${widget.repo.unreadNotificationCount}'),
+                  child: const Icon(Icons.notifications_outlined, color: Colors.white),
+                ),
+              ),
               TextButton(
                 onPressed: widget.onSwitchToCustomerMode,
                 child: const Text(

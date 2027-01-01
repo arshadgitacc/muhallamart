@@ -14,6 +14,10 @@ String formatTime(DateTime dt) {
   return DateFormat('h:mm a').format(dt);
 }
 
+String formatDateTime(DateTime dt) {
+  return DateFormat('d MMM y · h:mm a').format(dt);
+}
+
 /// Opens the device's normal phone dialer (free, no VoIP server needed).
 Future<void> callPhoneNumber(BuildContext context, String rawPhone) async {
   final cleaned = rawPhone.replaceAll(RegExp(r'[^0-9+]'), '');
@@ -94,3 +98,98 @@ class EmptyStateView extends StatelessWidget {
     );
   }
 }
+
+/// Resolves a bundled product thumbnail path by product ID or keyword match.
+String? productAssetForName(String name) {
+  final key = name.toLowerCase();
+  if (key.contains('atta') || key.contains('wheat') || key.contains('flour')) {
+    return 'assets/products/atta.jpg';
+  }
+  if (key.contains('rice') || key.contains('basmati') || key.contains('sona')) {
+    return 'assets/products/rice.jpg';
+  }
+  if (key.contains('milk') || key.contains('dairy')) {
+    return 'assets/products/milk.jpg';
+  }
+  if (key.contains('dal') || key.contains('lentil') || key.contains('pulse')) {
+    return 'assets/products/dal.jpg';
+  }
+  if (key.contains('oil') || key.contains('ghee') || key.contains('sunpure')) {
+    return 'assets/products/oil.jpg';
+  }
+  if (key.contains('salt')) {
+    return 'assets/products/salt.jpg';
+  }
+  if (key.contains('turmeric') || key.contains('haldi') || key.contains('spice')) {
+    return 'assets/products/turmeric.jpg';
+  }
+  if (key.contains('besan') || key.contains('gram')) {
+    return 'assets/products/besan.jpg';
+  }
+  if (key.contains('butter')) {
+    return 'assets/products/butter.jpg';
+  }
+  if (key.contains('sugar')) {
+    return 'assets/products/sugar.jpg';
+  }
+  if (key.contains('tea') || key.contains('chai')) {
+    return 'assets/products/tea.jpg';
+  }
+  if (key.contains('biscuit') || key.contains('parle') || key.contains('snack')) {
+    return 'assets/products/biscuits.jpg';
+  }
+  return null;
+}
+
+/// Reusable square rounded product thumbnail used across catalog, cart,
+/// orders, tracking, receipt, report issue, and shopkeeper screens.
+class ProductThumbnail extends StatelessWidget {
+  const ProductThumbnail({
+    super.key,
+    required this.name,
+    this.size = 44,
+    this.borderRadius = 10,
+    this.dimmed = false,
+  });
+
+  final String name;
+  final double size;
+  final double borderRadius;
+  final bool dimmed;
+
+  @override
+  Widget build(BuildContext context) {
+    final asset = productAssetForName(name);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: Opacity(
+        opacity: dimmed ? 0.45 : 1.0,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF3F4F2),
+            border: Border.all(color: const Color(0xFFE4E4E7)),
+            borderRadius: BorderRadius.circular(borderRadius),
+          ),
+          child: asset != null
+              ? Image.asset(
+                  asset,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => Icon(
+                    Icons.inventory_2_outlined,
+                    size: size * 0.48,
+                    color: PurchoonyColors.inkSubtle,
+                  ),
+                )
+              : Icon(
+                  Icons.inventory_2_outlined,
+                  size: size * 0.48,
+                  color: PurchoonyColors.inkSubtle,
+                ),
+        ),
+      ),
+    );
+  }
+}
+

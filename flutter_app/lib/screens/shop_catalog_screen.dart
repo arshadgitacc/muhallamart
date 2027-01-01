@@ -5,6 +5,7 @@ import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'cart_checkout_screen.dart';
+import 'multi_cart_screen.dart';
 
 /// Screen 03 — Shop Catalog & Basket (respects per-shop stocked items)
 class ShopCatalogScreen extends StatefulWidget {
@@ -23,6 +24,38 @@ class ShopCatalogScreen extends StatefulWidget {
 
 class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
   String _selectedCategory = 'All';
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+  bool _listening = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _toggleVoiceSearch() {
+    setState(() {
+      _listening = !_listening;
+    });
+    if (_listening) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Listening... speak a product name like "Atta" or "Milk".'),
+          duration: Duration(seconds: 3),
+        ),
+      );
+      // Simulate voice capture for demo/web preview
+      Future.delayed(const Duration(milliseconds: 2200), () {
+        if (!mounted) return;
+        setState(() {
+          _searchQuery = 'Aashirvaad Atta';
+          _searchController.text = 'Aashirvaad Atta';
+          _listening = false;
+        });
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -31,14 +64,21 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
       builder: (context, _) {
         final inventory = widget.repo.inventoryForShop(widget.shop.id);
         final categories = <String>{'All', ...inventory.map((i) => i.product.category)}.toList();
+        
+        final q = _searchQuery.trim().toLowerCase();
         final visible = inventory.where((i) {
-          if (_selectedCategory == 'All') return true;
-          return i.product.category == _selectedCategory;
+          if (_selectedCategory != 'All' && i.product.category != _selectedCategory) {
+            return false;
+          }
+          if (q.isEmpty) return true;
+          return i.product.name.toLowerCase().contains(q) ||
+              i.product.category.toLowerCase().contains(q);
         }).toList();
 
-        final sameShopCart = widget.repo.cartShopId == widget.shop.id;
-        final itemCount = sameShopCart ? widget.repo.cartItemCount : 0;
-        final total = sameShopCart ? widget.repo.cartTotalForShop(widget.shop.id) : 0.0;
+        final shopCart = widget.repo.cartForShop(widget.shop.id);
+        final itemCount = widget.repo.cartItemCountForShop(widget.shop.id);
+        final total = widget.repo.cartTotalForShop(widget.shop.id);
+        final totalAllCarts = widget.repo.totalCartItemCount;
 
         return Scaffold(
           appBar: AppBar(
@@ -52,9 +92,46 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
                 ),
               ],
             ),
+            actions: [
+              if (totalAllCarts > 0)
+                IconButton(
+                  tooltip: 'All shop carts',
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MultiCartScreen(repo: widget.repo),
+                      ),
+                    );
+                  },
+                  icon: Badge(
+                    label: Text('$totalAllCarts'),
+                    child: const Icon(Icons.shopping_cart_outlined, size: 22),
+                  ),
+                ),
+            ],
           ),
           body: Column(
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: TextField(
+                  controller: _searchController,
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  decoration: InputDecoration(
+                    hintText: 'Search products by name...',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: IconButton(
+                      tooltip: 'Voice search',
+                      onPressed: _toggleVoiceSearch,
+                      icon: Icon(
+                        _listening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        color: _listening ? Colors.red : PurchoonyColors.brandGreen,
+                      ),
+                    ),
+                    isDense: true,
+                  ),
+                ),
+              ),
               // Category filter strip
               SizedBox(
                 height: 52,
@@ -88,7 +165,7 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
                   itemBuilder: (context, idx) {
                     final item = visible[idx];
-                    final qty = sameShopCart ? (widget.repo.cartQuantities[item.product.id] ?? 0) : 0;
+                    final qty = shopCart[item.product.id] ?? 0;
                     return _CatalogRow(
                       item: item,
                       quantity: qty,
@@ -174,17 +251,10 @@ class _CatalogRow extends StatelessWidget {
         padding: const EdgeInsets.all(14),
         child: Row(
           children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: stocked ? PurchoonyColors.brandGreenSoft : const Color(0xFFE4E4E7),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.inventory_2_outlined,
-                color: stocked ? PurchoonyColors.brandGreen : PurchoonyColors.inkSubtle,
-              ),
+            ProductThumbnail(
+              name: item.product.name,
+              size: 52,
+              dimmed: !stocked,
             ),
             const SizedBox(width: 12),
             Expanded(

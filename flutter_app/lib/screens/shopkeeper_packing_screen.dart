@@ -2,15 +2,106 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../services/purchoony_repository.dart';
+import '../services/scan_feedback.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'barcode_scanner_screen.dart';
 
 /// Screen 14 — Packing & Delivery Queue
-/// Includes mid-packing "Report Out of Stock" with optional substitute & auto stock-off.
-class ShopkeeperPackingScreen extends StatelessWidget {
+/// Includes barcode scan-to-verify checklist and mid-packing "Report Out of Stock".
+class ShopkeeperPackingScreen extends StatefulWidget {
   const ShopkeeperPackingScreen({super.key, required this.repo});
 
   final PurchoonyRepository repo;
+
+  @override
+  State<ShopkeeperPackingScreen> createState() => _ShopkeeperPackingScreenState();
+}
+
+class _ShopkeeperPackingScreenState extends State<ShopkeeperPackingScreen> {
+  final Set<String> _verifiedItemIds = {};
+
+  String? _resolveBarcode(OrderItem item) {
+    if (item.barcode != null && item.barcode!.isNotEmpty) return item.barcode;
+    final match = widget.repo.masterProducts.where((p) => p.id == item.productId);
+    return match.isEmpty ? null : match.first.barcode;
+  }
+
+  Future<void> _scanToVerify(PurchoonyOrder order) async {
+    final code = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => BarcodeScannerScreen(
+          title: 'Verify · #${order.orderCode}',
+          helperText: 'Scan each packet before sealing the delivery bag.',
+        ),
+      ),
+    );
+    if (code == null || code.isEmpty || !mounted) return;
+
+    final matches = order.items.where(
+      (i) => i.availability != ItemAvailability.missing && _resolveBarcode(i) == code,
+    );
+    if (matches.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Barcode $code is not in Order #${order.orderCode}.')),
+      );
+      return;
+    }
+
+    final item = matches.first;
+    final alreadyVerified = _verifiedItemIds.contains(item.id);
+    setState(() => _verifiedItemIds.add(item.id));
+    if (!alreadyVerified) {
+      await playMatchedBarcodeBeep();
+      if (!mounted) return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          alreadyVerified
+              ? '${item.productName} is already verified.'
+              : 'Verified ${item.productName} ×${item.quantity}.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editLooseWeightDialog(PurchoonyOrder order, OrderItem item) async {
+    final ctrl = TextEditingController(
+      text: (item.finalWeightKg ?? item.quantity.toDouble()).toStringAsFixed(2),
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Final Weight · ${item.productName}'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            labelText: 'Final weight (kg)',
+            helperText: 'Rate: ${formatRupees(item.unitPrice)}/kg',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              final next = double.tryParse(ctrl.text.trim());
+              if (next != null && next > 0) {
+                widget.repo.setLooseItemWeight(
+                  orderId: order.id,
+                  orderItemId: item.id,
+                  finalWeightKg: next,
+                );
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('Update Total'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _showOutOfStockDialog(
     BuildContext context,
@@ -88,6 +179,8 @@ class ShopkeeperPackingScreen extends StatelessWidget {
     );
   }
 
+  PurchoonyRepository get repo => widget.repo;
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -122,36 +215,112 @@ class ShopkeeperPackingScreen extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '#${order.orderCode} · ${order.customerName} · Collect ${formatRupees(order.adjustedTotal)} Cash',
-                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '#${order.orderCode} · ${order.customerName} · Collect ${formatRupees(order.adjustedTotal)} Cash',
+                                  style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: () => _scanToVerify(order),
+                                icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
+                                label: const Text('Scan'),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 4),
                           Text(order.deliveryAddress, style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted)),
                           const Divider(height: 20),
                           ...order.items
                               .where((i) => i.availability != ItemAvailability.missing)
-                              .map((item) => Padding(
+                              .map((item) {
+                                final verified = _verifiedItemIds.contains(item.id);
+                                return Padding(
                                     padding: const EdgeInsets.only(bottom: 6),
                                     child: Row(
                                       children: [
+                                        ProductThumbnail(
+                                          name: item.customerChoice == CustomerMissingChoice.acceptedSubstitute &&
+                                                  item.substituteName != null
+                                              ? item.substituteName!
+                                              : item.productName,
+                                          size: 38,
+                                          borderRadius: 8,
+                                        ),
+                                        const SizedBox(width: 10),
                                         Expanded(
-                                          child: Text(
-                                            '${item.productName} ${item.packSize} (x${item.quantity})',
-                                            style: const TextStyle(fontSize: 13.5),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                '${item.productName} ${item.packSize} (x${item.quantity})',
+                                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+                                              ),
+                                              Wrap(
+                                                spacing: 8,
+                                                crossAxisAlignment: WrapCrossAlignment.center,
+                                                children: [
+                                                  if (item.isLooseWeight)
+                                                    TextButton(
+                                                      style: TextButton.styleFrom(
+                                                        padding: EdgeInsets.zero,
+                                                        minimumSize: const Size(0, 32),
+                                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                      ),
+                                                      onPressed: () => _editLooseWeightDialog(order, item),
+                                                      child: Text(
+                                                        'Final: ${(item.finalWeightKg ?? item.quantity.toDouble()).toStringAsFixed(2)} kg',
+                                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                                      ),
+                                                    ),
+                                                  TextButton(
+                                                    style: TextButton.styleFrom(
+                                                      padding: EdgeInsets.zero,
+                                                      minimumSize: const Size(0, 32),
+                                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                    ),
+                                                    onPressed: () => _showOutOfStockDialog(context, order, item),
+                                                    child: const Text(
+                                                      'Out of stock?',
+                                                      style: TextStyle(fontSize: 12, color: PurchoonyColors.warningInk),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                        TextButton(
-                                          onPressed: () => _showOutOfStockDialog(context, order, item),
-                                          child: const Text(
-                                            'Out of stock?',
-                                            style: TextStyle(fontSize: 12.5, color: PurchoonyColors.warningInk),
+                                        if (verified)
+                                          const Padding(
+                                            padding: EdgeInsets.only(left: 6),
+                                            child: Icon(
+                                              Icons.check_circle_rounded,
+                                              size: 20,
+                                              color: PurchoonyColors.brandGreen,
+                                            ),
                                           ),
-                                        ),
                                       ],
                                     ),
-                                  )),
+                                  );
+                              }),
                           const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
+                            initialValue: order.assignedHelper,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Delivery Helper',
+                              isDense: true,
+                            ),
+                            items: repo.deliveryHelpers
+                                .map((h) => DropdownMenuItem(value: h, child: Text(h)))
+                                .toList(),
+                            onChanged: (val) {
+                              if (val != null) repo.assignDeliveryHelper(order.id, val);
+                            },
+                          ),
+                          const SizedBox(height: 10),
                           SizedBox(
                             width: double.infinity,
                             child: ElevatedButton(
@@ -180,7 +349,10 @@ class ShopkeeperPackingScreen extends StatelessWidget {
                             style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
                           ),
                           const SizedBox(height: 4),
-                          Text(order.deliveryAddress, style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted)),
+                          Text(
+                            '${order.deliveryAddress} · Helper: ${order.assignedHelper} · ${order.cashCollected ? "Cash Settled" : "Cash Pending"}',
+                            style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                          ),
                           const SizedBox(height: 12),
                           Row(
                             children: [
@@ -200,6 +372,16 @@ class ShopkeeperPackingScreen extends StatelessWidget {
                               ),
                             ],
                           ),
+                          if (order.paymentMethod == PaymentMethod.cod && !order.cashCollected) ...[
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton(
+                                onPressed: () => repo.markHelperCashSettled(order.id),
+                                child: const Text('Mark Helper Cash Collected'),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../services/purchoony_repository.dart';
@@ -20,7 +21,18 @@ class ShopCashHistoryScreen extends StatelessWidget {
         final shopOrders = repo.orders.where((o) => o.shopId == shop.id).toList();
         final closed = shopOrders.where((o) => o.status == OrderStatus.closed).toList();
         final cancelled = shopOrders.where((o) => o.status == OrderStatus.cancelled).toList();
-        final cashTotal = closed.fold<double>(0, (sum, o) => sum + o.adjustedTotal);
+        final cashTotal = closed
+            .where((o) => o.paymentMethod == PaymentMethod.cod)
+            .fold<double>(0, (sum, o) => sum + o.adjustedTotal);
+        final khataTotal = closed
+            .where((o) => o.paymentMethod == PaymentMethod.khata)
+            .fold<double>(0, (sum, o) => sum + o.adjustedTotal);
+        final pendingHelperCash = shopOrders
+            .where((o) =>
+                (o.status == OrderStatus.outForDelivery || o.status == OrderStatus.delivered) &&
+                o.paymentMethod == PaymentMethod.cod &&
+                !o.cashCollected)
+            .fold<double>(0, (sum, o) => sum + o.adjustedTotal);
 
         return ListView(
           padding: const EdgeInsets.all(16),
@@ -42,8 +54,35 @@ class ShopCashHistoryScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '${closed.length} closed · ${cancelled.length} cancelled · 0 UPI',
+                      '${closed.length} closed · ${cancelled.length} cancelled · Khata: ${formatRupees(khataTotal)} · Pending helper cash: ${formatRupees(pendingHelperCash)}',
                       style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final csv = repo.buildDailyCashSummaryCsv(shop.id);
+                        Clipboard.setData(ClipboardData(text: csv));
+                        showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Daily Summary CSV Copied'),
+                            content: SingleChildScrollView(
+                              child: SelectableText(
+                                csv,
+                                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                              ),
+                            ),
+                            actions: [
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Done'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.download_outlined, size: 18),
+                      label: const Text('Export Daily Cash Summary'),
                     ),
                   ],
                 ),

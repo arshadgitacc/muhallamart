@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../services/purchoony_repository.dart';
+import '../services/scan_feedback.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -53,10 +54,39 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
 
         return ListView.separated(
           padding: const EdgeInsets.all(16),
-          itemCount: pending.length,
+          itemCount: pending.length + 1,
           separatorBuilder: (_, __) => const SizedBox(height: 14),
           itemBuilder: (context, idx) {
-            final order = pending[idx];
+            if (idx == 0) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.notifications_active_outlined, color: PurchoonyColors.brandGreen, size: 20),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'Incoming Order Alert',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => playIncomingOrderAlertSound(enabled: true),
+                        child: const Text('Test Chime'),
+                      ),
+                      Switch(
+                        value: widget.repo.incomingAlertSoundEnabled,
+                        activeThumbColor: Colors.white,
+                        activeTrackColor: PurchoonyColors.brandGreen,
+                        onChanged: widget.repo.toggleIncomingAlertSound,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            final order = pending[idx - 1];
             final awaitingCustomer = order.status == OrderStatus.missingItemAlert;
 
             return Card(
@@ -71,9 +101,21 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
+                      '${order.deliverySlot.label} · ${order.paymentMethod.label}',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PurchoonyColors.brandGreen),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
                       order.deliveryAddress,
                       style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
                     ),
+                    if (order.voiceOrListNote.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'List note: ${order.voiceOrListNote}',
+                        style: const TextStyle(fontSize: 12.5, fontStyle: FontStyle.italic, color: PurchoonyColors.ink),
+                      ),
+                    ],
                     if (awaitingCustomer) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -106,6 +148,13 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
                         padding: const EdgeInsets.only(bottom: 10),
                         child: Row(
                           children: [
+                            ProductThumbnail(
+                              name: item.productName,
+                              size: 40,
+                              borderRadius: 8,
+                              dimmed: isMissing,
+                            ),
+                            const SizedBox(width: 10),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -123,7 +172,7 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
                             ),
                             ToggleButtons(
                               borderRadius: BorderRadius.circular(8),
-                              constraints: const BoxConstraints(minHeight: 34, minWidth: 68),
+                              constraints: const BoxConstraints(minHeight: 34, minWidth: 60),
                               selectedColor: Colors.white,
                               fillColor: isMissing ? PurchoonyColors.warningBorder : PurchoonyColors.brandGreen,
                               isSelected: [!isMissing, isMissing],
@@ -171,12 +220,17 @@ class _ShopkeeperReviewScreenState extends State<ShopkeeperReviewScreen> {
                       else
                         SizedBox(
                           width: double.infinity,
-                          child: ElevatedButton(
+                          height: 50,
+                          child: ElevatedButton.icon(
                             onPressed: () => widget.repo.shopReviewSubmit(
                               orderId: order.id,
                               sendMissingAlert: false,
                             ),
-                            child: const Text('Mark All Ready & Pack'),
+                            icon: const Icon(Icons.check_circle_outline, size: 20),
+                            label: const Text(
+                              'ACCEPT ORDER & PACK',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
                           ),
                         ),
                     ],

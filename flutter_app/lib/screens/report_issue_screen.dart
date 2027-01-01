@@ -69,13 +69,36 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                 children: [
                   const Text('Which item had an issue?', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
-                  ...items.map((item) => CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: _selectedItemName == item.productName,
-                        activeColor: PurchoonyColors.warningBorder,
-                        title: Text('${item.productName} ${item.packSize} (x${item.quantity})'),
-                        secondary: Text(formatRupees(item.unitPrice * item.quantity)),
-                        onChanged: (_) => setState(() => _selectedItemName = item.productName),
+                  ...items.map((item) => InkWell(
+                        onTap: () => setState(() => _selectedItemName = item.productName),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            children: [
+                              Checkbox(
+                                value: _selectedItemName == item.productName,
+                                activeColor: PurchoonyColors.warningBorder,
+                                onChanged: (_) => setState(() => _selectedItemName = item.productName),
+                              ),
+                              ProductThumbnail(
+                                name: item.productName,
+                                size: 40,
+                                borderRadius: 8,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  '${item.productName} ${item.packSize} (x${item.quantity})',
+                                  style: const TextStyle(fontSize: 13.5),
+                                ),
+                              ),
+                              Text(
+                                formatRupees(item.unitPrice * item.quantity),
+                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        ),
                       )),
                 ],
               ),

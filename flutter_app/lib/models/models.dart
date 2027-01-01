@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 enum OrderStatus {
   placed,
   reviewing,
@@ -78,6 +80,112 @@ extension IssueReasonLabel on IssueReason {
   }
 }
 
+enum LocationSource { gps, manual }
+
+enum DeliverySlot { deliverNow, eveningSlot, pickupAtShop }
+
+extension DeliverySlotLabel on DeliverySlot {
+  String get label {
+    switch (this) {
+      case DeliverySlot.deliverNow:
+        return 'Deliver now (20–30 min)';
+      case DeliverySlot.eveningSlot:
+        return 'Evening slot (6–8 PM)';
+      case DeliverySlot.pickupAtShop:
+        return 'Pick up at shop';
+    }
+  }
+}
+
+enum PaymentMethod { cod, khata }
+
+extension PaymentMethodLabel on PaymentMethod {
+  String get label {
+    switch (this) {
+      case PaymentMethod.cod:
+        return 'Cash on Delivery';
+      case PaymentMethod.khata:
+        return 'Monthly Khata (Credit)';
+    }
+  }
+}
+
+class SavedBasketItem {
+  const SavedBasketItem({
+    required this.productId,
+    required this.productName,
+    required this.packSize,
+    required this.quantity,
+    required this.price,
+  });
+
+  final String productId;
+  final String productName;
+  final String packSize;
+  final int quantity;
+  final double price;
+}
+
+class SavedBasket {
+  const SavedBasket({
+    required this.id,
+    required this.name,
+    required this.items,
+  });
+
+  final String id;
+  final String name;
+  final List<SavedBasketItem> items;
+
+  double get total => items.fold<double>(0, (sum, i) => sum + i.price * i.quantity);
+}
+
+class KhataEntry {
+  const KhataEntry({
+    required this.id,
+    required this.dateLabel,
+    required this.description,
+    required this.amount,
+  });
+
+  final String id;
+  final String dateLabel;
+  final String description;
+  final double amount; // positive = credit charge, negative = payment received
+}
+
+class AppNotification {
+  AppNotification({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.createdAt,
+    this.read = false,
+  });
+
+  final String id;
+  final String title;
+  final String body;
+  final DateTime createdAt;
+  bool read;
+}
+
+class UserLocation {
+  const UserLocation({
+    required this.areaColony,
+    required this.latitude,
+    required this.longitude,
+    required this.source,
+    this.accuracyMeters,
+  });
+
+  final String areaColony;
+  final double latitude;
+  final double longitude;
+  final LocationSource source;
+  final double? accuracyMeters;
+}
+
 class SavedAddress {
   SavedAddress({
     required this.id,
@@ -85,6 +193,8 @@ class SavedAddress {
     required this.houseFlat,
     required this.landmark,
     required this.areaColony,
+    this.latitude,
+    this.longitude,
     this.isDefault = false,
   });
 
@@ -93,6 +203,8 @@ class SavedAddress {
   final String houseFlat;
   final String landmark;
   final String areaColony;
+  final double? latitude;
+  final double? longitude;
   bool isDefault;
 
   String get fullLine => '$houseFlat, $landmark';
@@ -111,7 +223,12 @@ class KiranaShop {
     required this.closeTime,
     required this.minOrderAmount,
     required this.categories,
+    this.latitude,
+    this.longitude,
     this.isOpen = true,
+    this.deliveryRadiusKm = 2.0,
+    this.etaMinutes = 15,
+    this.storefrontPhoto = 'assets/products/oil.jpg',
   });
 
   final String id;
@@ -125,8 +242,45 @@ class KiranaShop {
   final String closeTime;
   final double minOrderAmount;
   final List<String> categories;
+  final double? latitude;
+  final double? longitude;
   bool isOpen;
+  final double deliveryRadiusKm;
+  final int etaMinutes;
+  final String storefrontPhoto;
+
+  String get openStatusText =>
+      isOpen ? 'Open · Closes $closeTime' : 'Closed · Opens $openTime';
+
+  /// Returns straight-line distance in kilometers from the customer's location
+  /// using the Haversine formula, or null if shop coordinates are missing.
+  double? distanceKmFrom(double userLat, double userLng) {
+    if (latitude == null || longitude == null) return null;
+    const earthRadiusKm = 6371.0;
+    final dLat = _degToRad(latitude! - userLat);
+    final dLng = _degToRad(longitude! - userLng);
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(_degToRad(userLat)) *
+            math.cos(_degToRad(latitude!)) *
+            math.sin(dLng / 2) *
+            math.sin(dLng / 2);
+    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    return earthRadiusKm * c;
+  }
+
+  String distanceLabelFrom(double userLat, double userLng) {
+    final km = distanceKmFrom(userLat, userLng);
+    if (km == null) return walkDistanceLabel;
+    final meters = (km * 1000).round();
+    if (meters < 1000) {
+      final walkMins = math.max(1, (meters / 80).round());
+      return '$meters m · $walkMins min walk';
+    }
+    return '${km.toStringAsFixed(1)} km away';
+  }
 }
+
+double _degToRad(double deg) => deg * (math.pi / 180.0);
 
 class MasterProduct {
   const MasterProduct({
@@ -136,6 +290,7 @@ class MasterProduct {
     required this.category,
     required this.packSize,
     required this.mrp,
+    this.barcode,
     this.contents = '',
   });
 
@@ -145,7 +300,21 @@ class MasterProduct {
   final String category;
   final String packSize;
   final double mrp;
+  final String? barcode;
   final String contents;
+
+  MasterProduct copyWith({String? barcode}) {
+    return MasterProduct(
+      id: id,
+      name: name,
+      brand: brand,
+      category: category,
+      packSize: packSize,
+      mrp: mrp,
+      barcode: barcode ?? this.barcode,
+      contents: contents,
+    );
+  }
 }
 
 class ShopInventoryItem {
@@ -154,12 +323,16 @@ class ShopInventoryItem {
     required this.product,
     required this.price,
     required this.isStocked,
+    this.isLowStock = false,
+    this.isLooseWeight = false,
   });
 
   final String shopId;
   final MasterProduct product;
   double price;
   bool isStocked;
+  bool isLowStock;
+  bool isLooseWeight;
 }
 
 class OrderItem {
@@ -170,6 +343,9 @@ class OrderItem {
     required this.packSize,
     required this.unitPrice,
     required this.quantity,
+    this.barcode,
+    this.isLooseWeight = false,
+    this.finalWeightKg,
     this.availability = ItemAvailability.pending,
     this.missingStage,
     this.substituteName,
@@ -183,6 +359,9 @@ class OrderItem {
   final String packSize;
   final double unitPrice;
   final int quantity;
+  final String? barcode;
+  final bool isLooseWeight;
+  double? finalWeightKg;
   ItemAvailability availability;
   MissingStage? missingStage;
   String? substituteName;
@@ -196,6 +375,9 @@ class OrderItem {
         return substitutePrice! * quantity;
       }
       return 0;
+    }
+    if (isLooseWeight && finalWeightKg != null && finalWeightKg! > 0) {
+      return (unitPrice * finalWeightKg!).roundToDouble();
     }
     return unitPrice * quantity;
   }
@@ -251,6 +433,12 @@ class PurchoonyOrder {
     this.deliveryRating,
     this.deliveredAt,
     this.closedAt,
+    this.deliverySlot = DeliverySlot.deliverNow,
+    this.paymentMethod = PaymentMethod.cod,
+    this.voiceOrListNote = '',
+    this.slipPhotoPath,
+    this.assignedHelper = 'Owner (Self)',
+    this.cashCollected = false,
   });
 
   final String id;
@@ -269,6 +457,12 @@ class PurchoonyOrder {
   int? deliveryRating;
   DateTime? deliveredAt;
   DateTime? closedAt;
+  DeliverySlot deliverySlot;
+  PaymentMethod paymentMethod;
+  final String voiceOrListNote;
+  final String? slipPhotoPath;
+  String assignedHelper;
+  bool cashCollected;
 
   double get originalTotal =>
       items.fold<double>(0, (sum, item) => sum + item.originalLineTotal);

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../services/location_service.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
+import 'map_location_picker_screen.dart';
 
-/// Screen 11 — Register Your Kirana Shop (no maps, no bank/UPI fields)
+/// Screen 11 — Register Your Kirana Shop (captures physical shop coordinates)
 class ShopRegistrationScreen extends StatefulWidget {
   const ShopRegistrationScreen({
     super.key,
@@ -27,6 +29,9 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
   final _openTimeCtrl = TextEditingController(text: '7:00 AM');
   final _closeTimeCtrl = TextEditingController(text: '10:00 PM');
   final _minOrderCtrl = TextEditingController(text: '100');
+  late final TextEditingController _latCtrl;
+  late final TextEditingController _lngCtrl;
+  bool _capturingGps = false;
 
   final List<String> _allCategories = const [
     'Atta & Rice',
@@ -45,6 +50,17 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
   };
 
   @override
+  void initState() {
+    super.initState();
+    _latCtrl = TextEditingController(
+      text: widget.repo.userLocation.latitude.toStringAsFixed(4),
+    );
+    _lngCtrl = TextEditingController(
+      text: widget.repo.userLocation.longitude.toStringAsFixed(4),
+    );
+  }
+
+  @override
   void dispose() {
     _shopNameCtrl.dispose();
     _ownerNameCtrl.dispose();
@@ -53,11 +69,84 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
     _openTimeCtrl.dispose();
     _closeTimeCtrl.dispose();
     _minOrderCtrl.dispose();
+    _latCtrl.dispose();
+    _lngCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openMapPicker({
+    double? seedLat,
+    double? seedLng,
+    bool hasLocationPermission = false,
+  }) async {
+    final startLat = seedLat ??
+        double.tryParse(_latCtrl.text.trim()) ??
+        widget.repo.userLocation.latitude;
+    final startLng = seedLng ??
+        double.tryParse(_lngCtrl.text.trim()) ??
+        widget.repo.userLocation.longitude;
+
+    final picked = await Navigator.of(context).push<PickedMapLocation>(
+      MaterialPageRoute(
+        builder: (_) => MapLocationPickerScreen(
+          initialLatitude: startLat,
+          initialLongitude: startLng,
+          initialLabel: _landmarkCtrl.text.trim(),
+          isShopPin: true,
+          nearbyShops: widget.repo.nearbyShopsSorted,
+          hasLocationPermission: hasLocationPermission,
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    _latCtrl.text = picked.latitude.toStringAsFixed(5);
+    _lngCtrl.text = picked.longitude.toStringAsFixed(5);
+    if (_landmarkCtrl.text.trim().isEmpty && picked.label.isNotEmpty) {
+      _landmarkCtrl.text = picked.label;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Shop pinned at (${picked.latitude.toStringAsFixed(5)}, ${picked.longitude.toStringAsFixed(5)})',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _captureShopLocation() async {
+    setState(() => _capturingGps = true);
+    try {
+      final result = await LocationService.fetchCurrentForegroundLocation(
+        defaultLabel: 'GPS shop entrance',
+      );
+      if (!mounted) return;
+      if (!result.permissionGranted || result.location == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.message ??
+                  'Could not get GPS right now. Pin your shop on the map instead.',
+            ),
+          ),
+        );
+        await _openMapPicker(hasLocationPermission: false);
+        return;
+      }
+      final loc = result.location!;
+      await _openMapPicker(
+        seedLat: loc.latitude,
+        seedLng: loc.longitude,
+        hasLocationPermission: true,
+      );
+    } finally {
+      if (mounted) setState(() => _capturingGps = false);
+    }
   }
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
+    final lat = double.tryParse(_latCtrl.text.trim());
+    final lng = double.tryParse(_lngCtrl.text.trim());
     widget.repo.registerShop(
       name: _shopNameCtrl.text.trim(),
       ownerName: _ownerNameCtrl.text.trim(),
@@ -67,6 +156,8 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
       closeTime: _closeTimeCtrl.text.trim(),
       minOrderAmount: double.tryParse(_minOrderCtrl.text.trim()) ?? 0,
       categories: _selectedCategories.toList(),
+      latitude: lat,
+      longitude: lng,
     );
     widget.onRegistered();
   }
@@ -111,6 +202,66 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
                 hintText: '4th Block Main Road, Near Bus Stop',
               ),
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter shop street/landmark' : null,
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: PurchoonyColors.hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Physical shop location',
+                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _capturingGps ? null : _captureShopLocation,
+                        icon: const Icon(Icons.my_location_rounded, size: 16),
+                        label: Text(_capturingGps ? 'Capturing...' : 'Use GPS'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _openMapPicker(),
+                        icon: const Icon(Icons.map_outlined, size: 16),
+                        label: const Text('Map'),
+                      ),
+                    ],
+                  ),
+                  const Text(
+                    'Saved once so customers near your store see the exact walk distance.',
+                    style: TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _latCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                          decoration: const InputDecoration(labelText: 'Latitude'),
+                          validator: (v) => double.tryParse((v ?? '').trim()) == null ? 'Invalid' : null,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _lngCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                          decoration: const InputDecoration(labelText: 'Longitude'),
+                          validator: (v) => double.tryParse((v ?? '').trim()) == null ? 'Invalid' : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 12),
             Row(

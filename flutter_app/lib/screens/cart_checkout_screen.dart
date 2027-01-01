@@ -26,6 +26,9 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   late final TextEditingController _houseController;
   late final TextEditingController _landmarkController;
   final TextEditingController _noteController = TextEditingController();
+  final TextEditingController _listNoteController = TextEditingController();
+  DeliverySlot _selectedSlot = DeliverySlot.deliverNow;
+  PaymentMethod _paymentMethod = PaymentMethod.cod;
 
   @override
   void initState() {
@@ -40,13 +43,14 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     _houseController.dispose();
     _landmarkController.dispose();
     _noteController.dispose();
+    _listNoteController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final inv = widget.repo.inventoryForShop(widget.shop.id);
-    final entries = widget.repo.cartQuantities.entries.toList();
+    final entries = widget.repo.cartForShop(widget.shop.id).entries.toList();
     final total = widget.repo.cartTotalForShop(widget.shop.id);
     final meetsMin = total >= widget.shop.minOrderAmount;
 
@@ -62,6 +66,16 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Clear this shop cart',
+            icon: const Icon(Icons.delete_outline_rounded, size: 22),
+            onPressed: () {
+              widget.repo.clearCart(shopId: widget.shop.id);
+              Navigator.of(context).pop();
+            },
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
@@ -80,6 +94,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 5),
                       child: Row(
                         children: [
+                          ProductThumbnail(name: invItem.product.name, size: 40, borderRadius: 8),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Text(
                               '${invItem.product.name} ${invItem.product.packSize} (x${entry.value})',
@@ -152,26 +168,112 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          const Card(
+          Card(
             child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Row(
+              padding: const EdgeInsets.all(16),
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.payments_outlined, color: PurchoonyColors.brandGreen),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Cash on Delivery', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-                        SizedBox(height: 3),
-                        Text(
-                          'Pay cash when delivered to your door. No UPI or card needed.',
-                          style: TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
-                        ),
-                      ],
+                  const Text('Loose Items / Slip Note', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Add veggies or uncataloged items (e.g. 250 g green chilli, fresh coriander).',
+                    style: TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _listNoteController,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      hintText: 'Type items or dictate with keyboard mic',
                     ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Delivery Slot or Pickup', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: DeliverySlot.values.map((slot) {
+                      return ChoiceChip(
+                        label: Text(slot.label),
+                        selected: _selectedSlot == slot,
+                        selectedColor: PurchoonyColors.brandGreenSoft,
+                        onSelected: (_) => setState(() => _selectedSlot = slot),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Payment Method', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: PaymentMethod.values.map((method) {
+                      return ChoiceChip(
+                        label: Text(method.label),
+                        selected: _paymentMethod == method,
+                        selectedColor: PurchoonyColors.brandGreenSoft,
+                        onSelected: (_) => setState(() => _paymentMethod = method),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _paymentMethod == PaymentMethod.cod
+                        ? 'Pay cash when delivered to your door. No UPI or card needed.'
+                        : 'Added to your monthly Khata tab (Current balance: ${formatRupees(widget.repo.khataBalance)}).',
+                    style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.music_note_rounded,
+                    size: 20,
+                    color: PurchoonyColors.brandGreen,
+                  ),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Play melody on order placement',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => playOrderConfirmationSound(enabled: true),
+                    child: const Text('Test', style: TextStyle(fontSize: 13)),
+                  ),
+                  Switch.adaptive(
+                    value: widget.repo.orderMelodyEnabled,
+                    activeColor: PurchoonyColors.brandGreen,
+                    onChanged: (v) => setState(() => widget.repo.orderMelodyEnabled = v),
                   ),
                 ],
               ),
@@ -187,22 +289,32 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
             child: ElevatedButton(
               onPressed: !meetsMin
                   ? null
-                  : () {
+                  : () async {
                       final address =
                           '${_houseController.text.trim()}, ${_landmarkController.text.trim()}';
                       final order = widget.repo.placeOrder(
                         shop: widget.shop,
                         deliveryAddress: address,
                         deliveryNote: _noteController.text.trim(),
+                        deliverySlot: _selectedSlot,
+                        paymentMethod: _paymentMethod,
+                        voiceOrListNote: _listNoteController.text.trim(),
                       );
-                      playOrderConfirmationSound();
+                      await playOrderConfirmationSound(
+                        enabled: widget.repo.orderMelodyEnabled,
+                      );
+                      if (!context.mounted) return;
                       Navigator.of(context).pushReplacement(
                         MaterialPageRoute(
                           builder: (_) => OrderPlacedScreen(repo: widget.repo, order: order),
                         ),
                       );
                     },
-              child: Text('Place COD Order · ${formatRupees(total)}'),
+              child: Text(
+                _paymentMethod == PaymentMethod.khata
+                    ? 'Add to Khata · ${formatRupees(total)}'
+                    : 'Place COD Order · ${formatRupees(total)}',
+              ),
             ),
           ),
         ),

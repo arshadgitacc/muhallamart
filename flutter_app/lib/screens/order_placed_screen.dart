@@ -27,8 +27,6 @@ class _OrderPlacedScreenState extends State<OrderPlacedScreen> {
   @override
   void initState() {
     super.initState();
-    // Play confirmation sound + haptic once when screen opens (zero extra packages).
-    SystemSound.play(SystemSoundType.alert);
     HapticFeedback.mediumImpact();
   }
 

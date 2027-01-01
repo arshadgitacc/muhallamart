@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'order_receipt_screen.dart';
 import 'report_issue_screen.dart';
 
 /// Screen 08 — Order Delivered & Customer Close Confirmation
@@ -50,6 +51,22 @@ class _OrderDeliveredScreenState extends State<OrderDeliveredScreen> {
             ),
           ],
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => OrderReceiptScreen(
+                    repo: widget.repo,
+                    orderId: order.id,
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.receipt_long_outlined, size: 17),
+            label: const Text('Receipt'),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -110,6 +127,17 @@ class _OrderDeliveredScreenState extends State<OrderDeliveredScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
+                        ProductThumbnail(
+                          name: item.availability == ItemAvailability.missing &&
+                                  item.customerChoice == CustomerMissingChoice.acceptedSubstitute &&
+                                  item.substituteName != null
+                              ? item.substituteName!
+                              : item.productName,
+                          size: 40,
+                          borderRadius: 8,
+                          dimmed: removed,
+                        ),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             removed

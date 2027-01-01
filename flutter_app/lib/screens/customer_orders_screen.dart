@@ -5,6 +5,7 @@ import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'order_delivered_screen.dart';
+import 'order_receipt_screen.dart';
 import 'order_tracking_screen.dart';
 import 'shop_catalog_screen.dart';
 
@@ -79,10 +80,36 @@ class _CustomerOrdersScreenState extends State<CustomerOrdersScreen> {
                       child: _OrderListCard(
                         order: order,
                         onOpen: () {
-                          final screen = order.status == OrderStatus.delivered
-                              ? OrderDeliveredScreen(repo: widget.repo, orderId: order.id)
-                              : OrderTrackingScreen(repo: widget.repo, orderId: order.id);
-                          Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+                          final Widget screen;
+                          if (!order.status.isActive) {
+                            screen = OrderReceiptScreen(
+                              repo: widget.repo,
+                              orderId: order.id,
+                            );
+                          } else if (order.status == OrderStatus.delivered) {
+                            screen = OrderDeliveredScreen(
+                              repo: widget.repo,
+                              orderId: order.id,
+                            );
+                          } else {
+                            screen = OrderTrackingScreen(
+                              repo: widget.repo,
+                              orderId: order.id,
+                            );
+                          }
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => screen),
+                          );
+                        },
+                        onViewReceipt: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => OrderReceiptScreen(
+                                repo: widget.repo,
+                                orderId: order.id,
+                              ),
+                            ),
+                          );
                         },
                         onReorder: () {
                           widget.repo.reorderToCart(order);
@@ -107,11 +134,13 @@ class _OrderListCard extends StatelessWidget {
   const _OrderListCard({
     required this.order,
     required this.onOpen,
+    required this.onViewReceipt,
     required this.onReorder,
   });
 
   final PurchoonyOrder order;
   final VoidCallback onOpen;
+  final VoidCallback onViewReceipt;
   final VoidCallback onReorder;
 
   @override
@@ -157,24 +186,95 @@ class _OrderListCard extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Row(
+                children: [
+                  ...order.items.take(3).map(
+                        (item) => Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ProductThumbnail(
+                            name: item.availability == ItemAvailability.missing &&
+                                    item.customerChoice == CustomerMissingChoice.acceptedSubstitute &&
+                                    item.substituteName != null
+                                ? item.substituteName!
+                                : item.productName,
+                            size: 34,
+                            borderRadius: 8,
+                            dimmed: item.availability == ItemAvailability.missing &&
+                                item.customerChoice != CustomerMissingChoice.acceptedSubstitute,
+                          ),
+                        ),
+                      ),
+                  if (order.items.length > 3)
+                    Container(
+                      width: 34,
+                      height: 34,
+                      margin: const EdgeInsets.only(right: 6),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF4F4F5),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: PurchoonyColors.hairline),
+                      ),
+                      child: Text(
+                        '+${order.items.length - 3}',
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: PurchoonyColors.inkMuted),
+                      ),
+                    ),
+                  Expanded(
+                    child: Text(
+                      order.items
+                          .take(2)
+                          .map((i) => '${i.productName} ×${i.quantity}')
+                          .join(', ') +
+                          (order.items.length > 2
+                              ? ' +${order.items.length - 2} more'
+                              : ''),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   StatusLabelText(status: order.status),
-                  if (order.status.isActive)
-                    Text(
-                      needsAction ? 'Review & Respond' : (order.status == OrderStatus.delivered ? 'Confirm & Close' : 'View Status'),
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: PurchoonyColors.brandGreen,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: onViewReceipt,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        child: const Text(
+                          'Receipt',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
                       ),
-                    )
-                  else
-                    OutlinedButton(
-                      onPressed: onReorder,
-                      style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
-                      child: const Text('Reorder', style: TextStyle(fontSize: 13)),
-                    ),
+                      if (order.status.isActive)
+                        Text(
+                          needsAction
+                              ? 'Respond'
+                              : (order.status == OrderStatus.delivered
+                                  ? 'Confirm'
+                                  : 'Track'),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: PurchoonyColors.brandGreen,
+                          ),
+                        )
+                      else
+                        OutlinedButton(
+                          onPressed: onReorder,
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+                          child: const Text('Reorder', style: TextStyle(fontSize: 13)),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ],

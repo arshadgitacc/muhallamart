@@ -7,6 +7,9 @@ create table if not exists public.profiles (
   full_name text not null,
   phone text not null unique,
   area_colony text not null,
+  default_lat double precision,
+  default_lng double precision,
+  location_mode text not null default 'manual' check (location_mode in ('gps', 'manual')),
   created_at timestamptz not null default now()
 );
 
@@ -17,6 +20,8 @@ create table if not exists public.addresses (
   house_flat text not null,
   landmark text not null,
   area_colony text not null,
+  latitude double precision,
+  longitude double precision,
   is_default boolean not null default false,
   created_at timestamptz not null default now()
 );
@@ -28,6 +33,8 @@ create table if not exists public.shops (
   phone text not null,
   street_landmark text not null,
   area_colony text not null,
+  latitude double precision,
+  longitude double precision,
   walk_distance_label text default 'Nearby',
   open_time time not null default '07:00',
   close_time time not null default '22:00',
@@ -131,12 +138,67 @@ create table if not exists public.order_issues (
 
 -- Indexes
 create index if not exists idx_shops_area on public.shops (lower(area_colony));
+create index if not exists idx_shops_coords on public.shops (latitude, longitude) where latitude is not null and longitude is not null;
 create index if not exists idx_inventory_shop_stocked on public.shop_inventory (shop_id, is_stocked);
 create index if not exists idx_orders_customer on public.orders (customer_id, placed_at desc);
 create index if not exists idx_orders_shop_status on public.orders (shop_id, status, placed_at desc);
 create index if not exists idx_orders_missing_alert on public.orders (shop_id, status) where status = 'missing_item_alert';
 create index if not exists idx_order_items_order on public.order_items (order_id);
 create index if not exists idx_status_logs_order on public.order_status_logs (order_id, created_at);
+
+-- Return registered shops sorted by Haversine distance from user's foreground location
+create or replace function public.get_nearby_shops(
+  user_lat double precision,
+  user_lng double precision,
+  max_km double precision default 3.0
+)
+returns table (
+  id uuid,
+  name text,
+  phone text,
+  street_landmark text,
+  area_colony text,
+  latitude double precision,
+  longitude double precision,
+  open_time time,
+  close_time time,
+  min_order_amount numeric,
+  categories text[],
+  is_open boolean,
+  distance_km double precision
+) as $$
+  select
+    s.id,
+    s.name,
+    s.phone,
+    s.street_landmark,
+    s.area_colony,
+    s.latitude,
+    s.longitude,
+    s.open_time,
+    s.close_time,
+    s.min_order_amount,
+    s.categories,
+    s.is_open,
+    round((
+      6371 * acos(least(1.0, greatest(-1.0,
+        cos(radians(user_lat)) * cos(radians(s.latitude)) *
+        cos(radians(s.longitude) - radians(user_lng)) +
+        sin(radians(user_lat)) * sin(radians(s.latitude))
+      )))
+    )::numeric, 2)::double precision as distance_km
+  from public.shops s
+  where s.latitude is not null
+    and s.longitude is not null
+    and (
+      6371 * acos(least(1.0, greatest(-1.0,
+        cos(radians(user_lat)) * cos(radians(s.latitude)) *
+        cos(radians(s.longitude) - radians(user_lng)) +
+        sin(radians(user_lat)) * sin(radians(s.latitude))
+      )))
+    ) <= max_km
+  order by distance_km asc;
+$$ language sql stable security invoker;
 
 -- Recalculate COD cash total server-side
 create or replace function public.recalculate_order_total(p_order_id uuid)

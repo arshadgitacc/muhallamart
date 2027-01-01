@@ -2,23 +2,50 @@ import 'package:web/web.dart' as web;
 
 web.AudioContext? _audioContext;
 
-void playOrderConfirmationSound() {
-  final context = _audioContext ??= web.AudioContext();
-  context.resume();
+Future<void> playOrderConfirmationSound() async {
+  try {
+    final context = _audioContext ??= web.AudioContext();
+    context.resume();
 
-  final now = context.currentTime;
-  final oscillator = context.createOscillator();
-  final gain = context.createGain();
+    // Cheerful 4-note ascending celebratory melody: C5 -> E5 -> G5 -> C6
+    const notes = <({double freq, double start, double dur})>[
+      (freq: 523.25, start: 0.00, dur: 0.14),
+      (freq: 659.25, start: 0.12, dur: 0.14),
+      (freq: 783.99, start: 0.24, dur: 0.16),
+      (freq: 1046.50, start: 0.38, dur: 0.34),
+    ];
 
-  oscillator.type = 'sine';
-  oscillator.frequency.setValueAtTime(880, now);
-  oscillator.frequency.setValueAtTime(1175, now + 0.14);
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.linearRampToValueAtTime(0.16, now + 0.015);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    final base = context.currentTime;
+    for (final note in notes) {
+      final osc = context.createOscillator();
+      final overtone = context.createOscillator();
+      final gain = context.createGain();
+      final overtoneGain = context.createGain();
 
-  oscillator.connect(gain);
-  gain.connect(context.destination);
-  oscillator.start(now);
-  oscillator.stop(now + 0.36);
+      osc.type = 'sine';
+      overtone.type = 'triangle';
+      osc.frequency.setValueAtTime(note.freq, base + note.start);
+      overtone.frequency.setValueAtTime(note.freq * 2, base + note.start);
+
+      gain.gain.setValueAtTime(0.0001, base + note.start);
+      gain.gain.linearRampToValueAtTime(0.20, base + note.start + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, base + note.start + note.dur);
+
+      overtoneGain.gain.setValueAtTime(0.0001, base + note.start);
+      overtoneGain.gain.linearRampToValueAtTime(0.04, base + note.start + 0.018);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.0001, base + note.start + note.dur);
+
+      osc.connect(gain);
+      overtone.connect(overtoneGain);
+      gain.connect(context.destination);
+      overtoneGain.connect(context.destination);
+
+      osc.start(base + note.start);
+      overtone.start(base + note.start);
+      osc.stop(base + note.start + note.dur + 0.03);
+      overtone.stop(base + note.start + note.dur + 0.03);
+    }
+  } catch (_) {
+    // Ignore audio restrictions if browser blocks playback
+  }
 }

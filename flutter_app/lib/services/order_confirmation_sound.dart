@@ -1,4 +1,7 @@
 import 'order_confirmation_sound_stub.dart'
-    if (dart.library.html) 'order_confirmation_sound_web.dart' as platform;
+    if (dart.library.js_interop) 'order_confirmation_sound_web.dart' as platform;
 
-void playOrderConfirmationSound() => platform.playOrderConfirmationSound();
+Future<void> playOrderConfirmationSound({bool enabled = true}) async {
+  if (!enabled) return;
+  await platform.playOrderConfirmationSound();
+}

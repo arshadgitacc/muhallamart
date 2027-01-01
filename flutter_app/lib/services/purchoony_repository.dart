@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
+import 'scan_feedback.dart';
 
 /// Unified state repository powering both Customer Mode and Shopkeeper Mode
 /// with zero-setup local demo data so the app runs immediately in Android Studio.
@@ -14,18 +15,42 @@ class PurchoonyRepository extends ChangeNotifier {
   String areaColony = 'Indiranagar, 4th Block';
   String activeShopId = 'shop-1';
 
+  /// Active foreground user location (either one-shot GPS or manual colony pin).
+  UserLocation userLocation = const UserLocation(
+    areaColony: 'Indiranagar, 4th Block',
+    latitude: 12.9719,
+    longitude: 77.6412,
+    source: LocationSource.manual,
+  );
+  double maxRadiusKm = 3.0;
+
   final List<SavedAddress> addresses = [];
   final List<KiranaShop> shops = [];
   final List<MasterProduct> masterProducts = [];
   final Map<String, List<ShopInventoryItem>> _inventories = {};
   final List<PurchoonyOrder> orders = [];
   final List<OrderIssue> issues = [];
+  final List<SavedBasket> savedBaskets = [];
+  final List<KhataEntry> khataEntries = [];
+  final List<AppNotification> notifications = [];
+  final List<String> deliveryHelpers = const [
+    'Owner (Self)',
+    'Raju (Helper)',
+    'Imran (Helper)',
+  ];
+  bool incomingAlertSoundEnabled = true;
+  bool orderMelodyEnabled = true;
+  bool pushNotificationsEnabled = true;
 
-  /// Draft cart keyed by productId for a single selected shop
-  String? cartShopId;
-  final Map<String, int> cartQuantities = {};
+  /// Independent draft carts keyed by shopId -> (productId -> quantity).
+  final Map<String, Map<String, int>> cartsByShop = {};
 
   int _orderSeq = 1043;
+
+  int get unreadNotificationCount => notifications.where((n) => !n.read).length;
+
+  double get khataBalance =>
+      khataEntries.fold<double>(0, (sum, entry) => sum + entry.amount);
 
   KiranaShop get activeShop =>
       shops.firstWhere((s) => s.id == activeShopId, orElse: () => shops.first);
@@ -41,13 +66,25 @@ class PurchoonyRepository extends ChangeNotifier {
   int stockedCountForShop(String shopId) =>
       inventoryForShop(shopId).where((i) => i.isStocked).length;
 
-  int get cartItemCount =>
-      cartQuantities.values.fold<int>(0, (sum, qty) => sum + qty);
+  Map<String, int> cartForShop(String shopId) =>
+      cartsByShop[shopId] ?? const {};
+
+  List<String> get activeCartShopIds =>
+      cartsByShop.entries.where((e) => e.value.isNotEmpty).map((e) => e.key).toList();
+
+  int cartItemCountForShop(String shopId) =>
+      cartForShop(shopId).values.fold<int>(0, (sum, qty) => sum + qty);
+
+  int get totalCartItemCount => cartsByShop.values.fold<int>(
+        0,
+        (total, shopCart) => total + shopCart.values.fold<int>(0, (sum, qty) => sum + qty),
+      );
 
   double cartTotalForShop(String shopId) {
     final inv = inventoryForShop(shopId);
+    final shopCart = cartForShop(shopId);
     double total = 0;
-    cartQuantities.forEach((productId, qty) {
+    shopCart.forEach((productId, qty) {
       final match = inv.where((i) => i.product.id == productId);
       if (match.isNotEmpty) {
         total += match.first.price * qty;
@@ -63,6 +100,38 @@ class PurchoonyRepository extends ChangeNotifier {
     areaColony = area;
     customerPhone = phone;
     notifyListeners();
+  }
+
+  void setUserLocation(UserLocation location) {
+    userLocation = location;
+    areaColony = location.areaColony;
+    notifyListeners();
+  }
+
+  void setSearchRadiusKm(double radiusKm) {
+    maxRadiusKm = radiusKm;
+    notifyListeners();
+  }
+
+  /// Returns registered shops filtered by radius and sorted nearest-first
+  /// from the customer's active location (GPS or manual pin).
+  List<KiranaShop> get nearbyShopsSorted {
+    final withDist = shops.map((shop) {
+      final km = shop.distanceKmFrom(userLocation.latitude, userLocation.longitude);
+      return (shop: shop, km: km);
+    }).where((entry) {
+      if (maxRadiusKm <= 0) return true;
+      if (entry.km == null) return true;
+      return entry.km! <= maxRadiusKm;
+    }).toList();
+
+    withDist.sort((a, b) {
+      if (a.km == null && b.km == null) return 0;
+      if (a.km == null) return 1;
+      if (b.km == null) return -1;
+      return a.km!.compareTo(b.km!);
+    });
+    return withDist.map((e) => e.shop).toList();
   }
 
   void addAddress({
@@ -97,22 +166,22 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   void setCartQuantity(String shopId, String productId, int quantity) {
-    if (cartShopId != null && cartShopId != shopId) {
-      cartQuantities.clear();
-    }
-    cartShopId = shopId;
+    final shopCart = cartsByShop.putIfAbsent(shopId, () => {});
     if (quantity <= 0) {
-      cartQuantities.remove(productId);
-      if (cartQuantities.isEmpty) cartShopId = null;
+      shopCart.remove(productId);
+      if (shopCart.isEmpty) cartsByShop.remove(shopId);
     } else {
-      cartQuantities[productId] = quantity;
+      shopCart[productId] = quantity;
     }
     notifyListeners();
   }
 
-  void clearCart() {
-    cartQuantities.clear();
-    cartShopId = null;
+  void clearCart({String? shopId}) {
+    if (shopId == null) {
+      cartsByShop.clear();
+    } else {
+      cartsByShop.remove(shopId);
+    }
     notifyListeners();
   }
 
@@ -125,8 +194,12 @@ class PurchoonyRepository extends ChangeNotifier {
     required String closeTime,
     required double minOrderAmount,
     required List<String> categories,
+    double? latitude,
+    double? longitude,
   }) {
     final id = 'shop-${DateTime.now().millisecondsSinceEpoch}';
+    final shopLat = latitude ?? userLocation.latitude;
+    final shopLng = longitude ?? userLocation.longitude;
     final shop = KiranaShop(
       id: id,
       name: name,
@@ -134,11 +207,13 @@ class PurchoonyRepository extends ChangeNotifier {
       phone: phone,
       streetLandmark: streetLandmark,
       areaColony: areaColony,
-      walkDistanceLabel: '120 m · 1 min walk',
+      walkDistanceLabel: 'Location saved',
       openTime: openTime,
       closeTime: closeTime,
       minOrderAmount: minOrderAmount,
       categories: categories,
+      latitude: shopLat,
+      longitude: shopLng,
     );
     shops.insert(0, shop);
     _inventories[id] = masterProducts
@@ -175,10 +250,15 @@ class PurchoonyRepository extends ChangeNotifier {
     required KiranaShop shop,
     required String deliveryAddress,
     required String deliveryNote,
+    DeliverySlot deliverySlot = DeliverySlot.deliverNow,
+    PaymentMethod paymentMethod = PaymentMethod.cod,
+    String voiceOrListNote = '',
+    String? slipPhotoPath,
   }) {
     final inv = inventoryForShop(shop.id);
+    final shopCart = cartForShop(shop.id);
     final items = <OrderItem>[];
-    cartQuantities.forEach((productId, qty) {
+    shopCart.forEach((productId, qty) {
       final invItem = inv.firstWhere((i) => i.product.id == productId);
       items.add(
         OrderItem(
@@ -188,6 +268,9 @@ class PurchoonyRepository extends ChangeNotifier {
           packSize: invItem.product.packSize,
           unitPrice: invItem.price,
           quantity: qty,
+          barcode: invItem.product.barcode,
+          isLooseWeight: invItem.isLooseWeight,
+          finalWeightKg: invItem.isLooseWeight ? qty.toDouble() : null,
         ),
       );
     });
@@ -206,17 +289,38 @@ class PurchoonyRepository extends ChangeNotifier {
       items: items,
       status: OrderStatus.placed,
       placedAt: now,
+      deliverySlot: deliverySlot,
+      paymentMethod: paymentMethod,
+      voiceOrListNote: voiceOrListNote,
+      slipPhotoPath: slipPhotoPath,
       logs: [
         OrderStatusLog(
           status: OrderStatus.placed,
-          note: 'Order sent to ${shop.name} (Cash on Delivery).',
+          note:
+              'Order sent to ${shop.name} (${deliverySlot.label} · ${paymentMethod.label}).',
           timestamp: now,
         ),
       ],
     );
     _orderSeq++;
     orders.insert(0, order);
-    clearCart();
+    if (paymentMethod == PaymentMethod.khata) {
+      khataEntries.insert(
+        0,
+        KhataEntry(
+          id: 'kh-${now.millisecondsSinceEpoch}',
+          dateLabel: 'Today',
+          description: 'Order #${order.orderCode} · ${shop.name}',
+          amount: order.adjustedTotal,
+        ),
+      );
+    }
+    pushNotification(
+      title: 'New order #${order.orderCode} arrived',
+      body: '$customerName · ${deliverySlot.label} · ${paymentMethod.label}',
+    );
+    playIncomingOrderAlertSound(enabled: incomingAlertSoundEnabled);
+    clearCart(shopId: shop.id);
     notifyListeners();
     return order;
   }
@@ -345,9 +449,13 @@ class PurchoonyRepository extends ChangeNotifier {
     order.logs.add(
       OrderStatusLog(
         status: OrderStatus.outForDelivery,
-        note: 'Bag packed and out for local delivery.',
+        note: 'Bag packed and out for local delivery (${order.assignedHelper}).',
         timestamp: DateTime.now(),
       ),
+    );
+    pushNotification(
+      title: 'Order #${order.orderCode} out for delivery',
+      body: '${order.assignedHelper} is carrying your order.',
     );
     notifyListeners();
   }
@@ -364,6 +472,10 @@ class PurchoonyRepository extends ChangeNotifier {
         note: 'Marked delivered by shopkeeper. Waiting for customer closure.',
         timestamp: now,
       ),
+    );
+    pushNotification(
+      title: 'Order #${order.orderCode} delivered',
+      body: 'Please verify received items and close the order.',
     );
     notifyListeners();
   }
@@ -406,14 +518,16 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   void reorderToCart(PurchoonyOrder pastOrder) {
-    cartQuantities.clear();
-    cartShopId = pastOrder.shopId;
+    final targetCart = <String, int>{};
     final inv = inventoryForShop(pastOrder.shopId);
     for (final item in pastOrder.items) {
       final available = inv.where((i) => i.product.id == item.productId && i.isStocked);
       if (available.isNotEmpty) {
-        cartQuantities[item.productId] = item.quantity;
+        targetCart[item.productId] = item.quantity;
       }
+    }
+    if (targetCart.isNotEmpty) {
+      cartsByShop[pastOrder.shopId] = targetCart;
     }
     notifyListeners();
   }
@@ -423,6 +537,227 @@ class PurchoonyRepository extends ChangeNotifier {
   PurchoonyOrder? _findOrder(String id) {
     final match = orders.where((o) => o.id == id);
     return match.isEmpty ? null : match.first;
+  }
+
+  /// Looks up a packaged shop inventory item by its EAN-13/UPC barcode.
+  ShopInventoryItem? findInventoryItemByBarcode(String shopId, String rawBarcode) {
+    final code = rawBarcode.trim();
+    if (code.isEmpty) return null;
+    final inv = inventoryForShop(shopId);
+    final match = inv.where((i) => i.product.barcode == code);
+    return match.isEmpty ? null : match.first;
+  }
+
+  /// Links a newly scanned barcode to an existing master product across shops
+  /// and switches the active shop's item ON for quick onboarding.
+  void assignBarcodeToProduct({
+    required String shopId,
+    required String productId,
+    required String barcode,
+  }) {
+    final code = barcode.trim();
+    if (code.isEmpty) return;
+
+    final masterIdx = masterProducts.indexWhere((p) => p.id == productId);
+    if (masterIdx != -1) {
+      final updated = masterProducts[masterIdx].copyWith(barcode: code);
+      masterProducts[masterIdx] = updated;
+
+      for (final list in _inventories.values) {
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].product.id == productId) {
+            list[i] = ShopInventoryItem(
+              shopId: list[i].shopId,
+              product: updated,
+              price: list[i].price,
+              isStocked: list[i].shopId == shopId ? true : list[i].isStocked,
+            );
+          }
+        }
+      }
+      notifyListeners();
+    }
+  }
+
+  void loadBasketToCart(SavedBasket basket, KiranaShop shop) {
+    final targetCart = <String, int>{};
+    final inv = inventoryForShop(shop.id);
+    for (final item in basket.items) {
+      final stocked = inv.where((i) => i.product.id == item.productId && i.isStocked);
+      if (stocked.isNotEmpty) {
+        targetCart[item.productId] = item.quantity;
+      }
+    }
+    if (targetCart.isNotEmpty) {
+      cartsByShop[shop.id] = targetCart;
+    }
+    notifyListeners();
+  }
+
+  void saveCurrentCartAsBasket(String name, {String? shopId}) {
+    final targetShopId = shopId ?? (activeCartShopIds.isNotEmpty ? activeCartShopIds.first : null);
+    if (targetShopId == null) return;
+    final shopCart = cartForShop(targetShopId);
+    if (shopCart.isEmpty) return;
+    final inv = inventoryForShop(targetShopId);
+    final items = <SavedBasketItem>[];
+    shopCart.forEach((productId, qty) {
+      final hit = inv.where((i) => i.product.id == productId);
+      if (hit.isNotEmpty) {
+        items.add(
+          SavedBasketItem(
+            productId: productId,
+            productName: hit.first.product.name,
+            packSize: hit.first.product.packSize,
+            quantity: qty,
+            price: hit.first.price,
+          ),
+        );
+      }
+    });
+    if (items.isEmpty) return;
+    savedBaskets.insert(
+      0,
+      SavedBasket(
+        id: 'b-${DateTime.now().millisecondsSinceEpoch}',
+        name: name.trim(),
+        items: items,
+      ),
+    );
+    notifyListeners();
+  }
+
+  void settleKhataPayment(double amount, {String note = 'Cash settled at shop counter'}) {
+    if (amount <= 0) return;
+    khataEntries.insert(
+      0,
+      KhataEntry(
+        id: 'kh-${DateTime.now().millisecondsSinceEpoch}',
+        dateLabel: 'Today',
+        description: note,
+        amount: -amount,
+      ),
+    );
+    pushNotification(
+      title: 'Khata payment recorded',
+      body: '₹${amount.round()} settled against your monthly credit tab.',
+    );
+    notifyListeners();
+  }
+
+  void setLooseItemWeight({
+    required String orderId,
+    required String orderItemId,
+    required double finalWeightKg,
+  }) {
+    final order = _findOrder(orderId);
+    if (order == null || finalWeightKg <= 0) return;
+    final match = order.items.where((i) => i.id == orderItemId);
+    if (match.isEmpty) return;
+    match.first.finalWeightKg = finalWeightKg;
+    notifyListeners();
+  }
+
+  void assignDeliveryHelper(String orderId, String helper) {
+    final order = _findOrder(orderId);
+    if (order == null) return;
+    order.assignedHelper = helper;
+    notifyListeners();
+  }
+
+  void markHelperCashSettled(String orderId) {
+    final order = _findOrder(orderId);
+    if (order == null) return;
+    order.cashCollected = true;
+    notifyListeners();
+  }
+
+  void setLowStockFlag({
+    required String shopId,
+    required String productId,
+    required bool isLowStock,
+  }) {
+    final inv = inventoryForShop(shopId);
+    final idx = inv.indexWhere((i) => i.product.id == productId);
+    if (idx == -1) return;
+    inv[idx].isLowStock = isLowStock;
+    notifyListeners();
+  }
+
+  int bulkUpdatePrices({
+    required String shopId,
+    required bool byCategory,
+    required String filterValue,
+    required bool isPercent,
+    required double amount,
+  }) {
+    final inv = inventoryForShop(shopId);
+    int updated = 0;
+    for (final item in inv) {
+      final matches = byCategory
+          ? item.product.category == filterValue
+          : item.product.brand == filterValue;
+      if (!matches) continue;
+      final next = isPercent ? item.price * (1 + amount / 100.0) : item.price + amount;
+      item.price = next < 1 ? 1 : next.roundToDouble();
+      updated++;
+    }
+    notifyListeners();
+    return updated;
+  }
+
+  void pushNotification({required String title, required String body}) {
+    notifications.insert(
+      0,
+      AppNotification(
+        id: 'nt-${DateTime.now().microsecondsSinceEpoch}',
+        title: title,
+        body: body,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  void markAllNotificationsRead() {
+    for (final n in notifications) {
+      n.read = true;
+    }
+    notifyListeners();
+  }
+
+  void toggleIncomingAlertSound(bool enabled) {
+    incomingAlertSoundEnabled = enabled;
+    notifyListeners();
+  }
+
+  String buildDailyCashSummaryCsv(String shopId) {
+    final shopOrders = orders.where((o) => o.shopId == shopId).toList();
+    final closedCod = shopOrders
+        .where((o) => o.status == OrderStatus.closed && o.paymentMethod == PaymentMethod.cod)
+        .fold<double>(0, (s, o) => s + o.adjustedTotal);
+    final closedKhata = shopOrders
+        .where((o) => o.status == OrderStatus.closed && o.paymentMethod == PaymentMethod.khata)
+        .fold<double>(0, (s, o) => s + o.adjustedTotal);
+    final pendingHelperCash = shopOrders
+        .where((o) =>
+            (o.status == OrderStatus.outForDelivery || o.status == OrderStatus.delivered) &&
+            o.paymentMethod == PaymentMethod.cod &&
+            !o.cashCollected)
+        .fold<double>(0, (s, o) => s + o.adjustedTotal);
+
+    final buf = StringBuffer()
+      ..writeln('Order,Customer,Status,Payment,Slot,Helper,Total (INR),Cash Settled');
+    for (final o in shopOrders) {
+      buf.writeln(
+        '${o.orderCode},"${o.customerName}",${o.status.dbValue},${o.paymentMethod.name},${o.deliverySlot.name},"${o.assignedHelper}",${o.adjustedTotal.round()},${o.cashCollected ? "Yes" : "No"}',
+      );
+    }
+    buf
+      ..writeln()
+      ..writeln('Total COD Collected,${closedCod.round()}')
+      ..writeln('Monthly Khata Posted,${closedKhata.round()}')
+      ..writeln('Pending Helper Cash,${pendingHelperCash.round()}');
+    return buf.toString();
   }
 
   void _seedDemoData() {
@@ -445,18 +780,18 @@ class PurchoonyRepository extends ChangeNotifier {
     ]);
 
     masterProducts.addAll(const [
-      MasterProduct(id: 'p1', name: 'Aashirvaad Atta', brand: 'Aashirvaad', category: 'Atta & Rice', packSize: '5 kg', mrp: 245, contents: '100% whole wheat flour'),
-      MasterProduct(id: 'p2', name: 'Sona Masoori Rice', brand: 'Local Select', category: 'Atta & Rice', packSize: '1 kg', mrp: 68, contents: 'Aged raw white rice'),
-      MasterProduct(id: 'p3', name: 'Toor Dal', brand: 'Unpolished', category: 'Dal & Pulses', packSize: '1 kg', mrp: 162, contents: 'Split pigeon peas'),
-      MasterProduct(id: 'p4', name: 'Moong Dal', brand: 'Local Select', category: 'Dal & Pulses', packSize: '500 g', mrp: 72, contents: 'Yellow split moong'),
-      MasterProduct(id: 'p5', name: 'Fortune Sunflower Oil', brand: 'Fortune', category: 'Oil & Ghee', packSize: '1 L', mrp: 148, contents: 'Refined sunflower oil'),
-      MasterProduct(id: 'p6', name: 'Sunpure Sunflower Oil', brand: 'Sunpure', category: 'Oil & Ghee', packSize: '1 L', mrp: 142, contents: 'Refined sunflower oil'),
-      MasterProduct(id: 'p7', name: 'Nandini Milk', brand: 'Nandini', category: 'Dairy', packSize: '500 ml', mrp: 24, contents: 'Toned fresh milk'),
-      MasterProduct(id: 'p8', name: 'Amul Butter', brand: 'Amul', category: 'Dairy', packSize: '100 g', mrp: 58, contents: 'Pasteurised salted butter'),
-      MasterProduct(id: 'p9', name: 'Tata Salt', brand: 'Tata', category: 'Spices & Staples', packSize: '1 kg', mrp: 28, contents: 'Vacuum evaporated iodised salt'),
+      MasterProduct(id: 'p1', name: 'Aashirvaad Atta', brand: 'Aashirvaad', category: 'Atta & Rice', packSize: '5 kg', mrp: 245, barcode: '8901725121112', contents: '100% whole wheat flour'),
+      MasterProduct(id: 'p2', name: 'Sona Masoori Rice', brand: 'Local Select', category: 'Atta & Rice', packSize: '1 kg', mrp: 68, barcode: '8906009871024', contents: 'Aged raw white rice'),
+      MasterProduct(id: 'p3', name: 'Toor Dal', brand: 'Unpolished', category: 'Dal & Pulses', packSize: '1 kg', mrp: 162, barcode: '8904043902117', contents: 'Split pigeon peas'),
+      MasterProduct(id: 'p4', name: 'Moong Dal', brand: 'Local Select', category: 'Dal & Pulses', packSize: '500 g', mrp: 72, barcode: '8904043902186', contents: 'Yellow split moong'),
+      MasterProduct(id: 'p5', name: 'Fortune Sunflower Oil', brand: 'Fortune', category: 'Oil & Ghee', packSize: '1 L', mrp: 148, barcode: '8906007281014', contents: 'Refined sunflower oil'),
+      MasterProduct(id: 'p6', name: 'Sunpure Sunflower Oil', brand: 'Sunpure', category: 'Oil & Ghee', packSize: '1 L', mrp: 142, barcode: '8906010361026', contents: 'Refined sunflower oil'),
+      MasterProduct(id: 'p7', name: 'Nandini Milk', brand: 'Nandini', category: 'Dairy', packSize: '500 ml', mrp: 24, barcode: '8906017930019', contents: 'Toned fresh milk'),
+      MasterProduct(id: 'p8', name: 'Amul Butter', brand: 'Amul', category: 'Dairy', packSize: '100 g', mrp: 58, barcode: '8901262010016', contents: 'Pasteurised salted butter'),
+      MasterProduct(id: 'p9', name: 'Tata Salt', brand: 'Tata', category: 'Spices & Staples', packSize: '1 kg', mrp: 28, barcode: '8901491101837', contents: 'Vacuum evaporated iodised salt'),
       MasterProduct(id: 'p10', name: 'Sugar (Loose)', brand: 'Standard', category: 'Spices & Staples', packSize: '1 kg', mrp: 44, contents: 'Medium crystal white sugar'),
-      MasterProduct(id: 'p11', name: 'Red Label Tea', brand: 'Brooke Bond', category: 'Spices & Staples', packSize: '250 g', mrp: 130, contents: 'Assam leaf tea blend'),
-      MasterProduct(id: 'p12', name: 'Parle-G Gold Biscuits', brand: 'Parle', category: 'Snacks', packSize: '200 g', mrp: 30, contents: 'Glucose biscuits'),
+      MasterProduct(id: 'p11', name: 'Red Label Tea', brand: 'Brooke Bond', category: 'Spices & Staples', packSize: '250 g', mrp: 130, barcode: '8901030865237', contents: 'Assam leaf tea blend'),
+      MasterProduct(id: 'p12', name: 'Parle-G Gold Biscuits', brand: 'Parle', category: 'Snacks', packSize: '200 g', mrp: 30, barcode: '8901063010118', contents: 'Glucose biscuits'),
     ]);
 
     shops.addAll([
@@ -472,6 +807,9 @@ class PurchoonyRepository extends ChangeNotifier {
         closeTime: '10:00 PM',
         minOrderAmount: 100,
         categories: ['Atta & Rice', 'Dal & Pulses', 'Oil & Ghee', 'Dairy', 'Spices & Staples'],
+        latitude: 12.9729,
+        longitude: 77.6424,
+        storefrontPhoto: 'assets/products/oil.jpg',
       ),
       KiranaShop(
         id: 'shop-2',
@@ -485,6 +823,9 @@ class PurchoonyRepository extends ChangeNotifier {
         closeTime: '9:30 PM',
         minOrderAmount: 50,
         categories: ['Dairy', 'Snacks', 'Spices & Staples'],
+        latitude: 12.9742,
+        longitude: 77.6395,
+        storefrontPhoto: 'assets/products/butter.jpg',
       ),
       KiranaShop(
         id: 'shop-3',
@@ -498,25 +839,94 @@ class PurchoonyRepository extends ChangeNotifier {
         closeTime: '10:30 PM',
         minOrderAmount: 150,
         categories: ['Atta & Rice', 'Dal & Pulses', 'Oil & Ghee', 'Dairy', 'Spices & Staples', 'Snacks'],
+        latitude: 12.9688,
+        longitude: 77.6441,
+        storefrontPhoto: 'assets/products/rice.jpg',
       ),
     ]);
 
-    // Give each shop realistic partial inventory
+    // Give each shop realistic partial inventory, low-stock flags, and loose-weight items
+    final lowStockIds = {'p1', 'p3', 'p7', 'p11'};
+    final looseIds = {'p2', 'p3', 'p10'};
     _inventories['shop-1'] = masterProducts.map((p) {
       final stocked = !['p5', 'p12'].contains(p.id); // Does not keep Fortune Oil or Parle-G
-      return ShopInventoryItem(shopId: 'shop-1', product: p, price: p.mrp, isStocked: stocked);
+      return ShopInventoryItem(
+        shopId: 'shop-1',
+        product: p,
+        price: p.mrp,
+        isStocked: stocked,
+        isLowStock: lowStockIds.contains(p.id),
+        isLooseWeight: looseIds.contains(p.id),
+      );
     }).toList();
 
     _inventories['shop-2'] = masterProducts.map((p) {
       final stocked = ['p7', 'p8', 'p9', 'p10', 'p11', 'p12'].contains(p.id);
-      return ShopInventoryItem(shopId: 'shop-2', product: p, price: p.mrp, isStocked: stocked);
+      return ShopInventoryItem(
+        shopId: 'shop-2',
+        product: p,
+        price: p.mrp,
+        isStocked: stocked,
+        isLowStock: p.id == 'p7',
+        isLooseWeight: looseIds.contains(p.id),
+      );
     }).toList();
 
     _inventories['shop-3'] = masterProducts.map((p) {
-      return ShopInventoryItem(shopId: 'shop-3', product: p, price: p.mrp - (p.mrp > 100 ? 5 : 0), isStocked: true);
+      return ShopInventoryItem(
+        shopId: 'shop-3',
+        product: p,
+        price: p.mrp - (p.mrp > 100 ? 5 : 0),
+        isStocked: true,
+        isLowStock: p.id == 'p3',
+        isLooseWeight: looseIds.contains(p.id),
+      );
     }).toList();
 
+    savedBaskets.addAll(const [
+      SavedBasket(
+        id: 'b-1',
+        name: 'Monthly Family Essentials',
+        items: [
+          SavedBasketItem(productId: 'p1', productName: 'Aashirvaad Atta', packSize: '5 kg', quantity: 1, price: 245),
+          SavedBasketItem(productId: 'p3', productName: 'Toor Dal', packSize: '1 kg', quantity: 1, price: 162),
+          SavedBasketItem(productId: 'p7', productName: 'Nandini Milk', packSize: '500 ml', quantity: 2, price: 24),
+          SavedBasketItem(productId: 'p9', productName: 'Tata Salt', packSize: '1 kg', quantity: 1, price: 28),
+        ],
+      ),
+      SavedBasket(
+        id: 'b-2',
+        name: 'Weekly Morning Refill',
+        items: [
+          SavedBasketItem(productId: 'p7', productName: 'Nandini Milk', packSize: '500 ml', quantity: 3, price: 24),
+          SavedBasketItem(productId: 'p8', productName: 'Amul Butter', packSize: '100 g', quantity: 1, price: 58),
+        ],
+      ),
+    ]);
+
+    khataEntries.addAll(const [
+      KhataEntry(id: 'kh-1', dateLabel: 'Dec 24', description: 'Order #PC-1028 · Monthly ration', amount: 890),
+      KhataEntry(id: 'kh-2', dateLabel: 'Dec 28', description: 'Order #PC-1035 · Dairy & staples', amount: 350),
+      KhataEntry(id: 'kh-3', dateLabel: 'Dec 29', description: 'Cash settled at shop counter', amount: -500),
+    ]);
+
     final now = DateTime.now();
+
+    notifications.addAll([
+      AppNotification(
+        id: 'nt-1',
+        title: 'New order #PC-1042 awaiting approval',
+        body: 'Sona Masoori Rice is out of stock. Confirm revised COD total.',
+        createdAt: now.subtract(const Duration(minutes: 12)),
+      ),
+      AppNotification(
+        id: 'nt-2',
+        title: 'Low stock reminder',
+        body: 'Aashirvaad Atta, Toor Dal & Nandini Milk are flagged low.',
+        createdAt: now.subtract(const Duration(minutes: 30)),
+        read: true,
+      ),
+    ]);
 
     orders.addAll([
       // Active order needing customer missing-item reply

@@ -5,6 +5,7 @@ import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'order_delivered_screen.dart';
+import 'order_receipt_screen.dart';
 
 /// Screen 07 — Live Order Tracking & Missing-Item Alert
 class OrderTrackingScreen extends StatelessWidget {
@@ -71,11 +72,27 @@ class OrderTrackingScreen extends StatelessWidget {
               children: [
                 Text('Order #${order.orderCode}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 Text(
-                  '${order.shopName} · Cash on Delivery',
+                  '${order.shopName} · ${order.paymentMethod.label}',
                   style: const TextStyle(fontSize: 12, color: PurchoonyColors.inkMuted, fontWeight: FontWeight.w400),
                 ),
               ],
             ),
+            actions: [
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => OrderReceiptScreen(
+                        repo: repo,
+                        orderId: order.id,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                label: const Text('Receipt'),
+              ),
+            ],
           ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
@@ -205,6 +222,18 @@ class OrderTrackingScreen extends StatelessWidget {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              ProductThumbnail(
+                                name: missing &&
+                                        item.customerChoice == CustomerMissingChoice.acceptedSubstitute &&
+                                        item.substituteName != null
+                                    ? item.substituteName!
+                                    : item.productName,
+                                size: 42,
+                                borderRadius: 9,
+                                dimmed: missing &&
+                                    item.customerChoice != CustomerMissingChoice.acceptedSubstitute,
+                              ),
+                              const SizedBox(width: 10),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -237,6 +266,56 @@ class OrderTrackingScreen extends StatelessWidget {
                           ),
                         );
                       }),
+                    ],
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 14),
+
+              // Delivery & Bill Details Preview
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Delivery & Bill Details', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      Text(
+                        order.deliveryAddress,
+                        style: const TextStyle(fontSize: 13.5, color: PurchoonyColors.ink),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        order.deliverySlot.label,
+                        style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.brandGreen, fontWeight: FontWeight.w600),
+                      ),
+                      if (order.deliveryNote.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Note: ${order.deliveryNote}',
+                          style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      const Divider(height: 1),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            order.paymentMethod == PaymentMethod.khata
+                                ? 'Monthly Khata Total'
+                                : 'Cash on Delivery Total',
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            formatRupees(order.adjustedTotal),
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
