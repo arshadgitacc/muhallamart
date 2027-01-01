@@ -5,3 +5,8 @@ Future<void> playOrderConfirmationSound({bool enabled = true}) async {
   if (!enabled) return;
   await platform.playOrderConfirmationSound();
 }
+
+Future<void> playIncomingOrderMelody({bool enabled = true}) async {
+  if (!enabled) return;
+  await platform.playIncomingOrderMelody();
+}

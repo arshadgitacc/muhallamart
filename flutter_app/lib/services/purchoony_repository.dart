@@ -44,10 +44,30 @@ class PurchoonyRepository extends ChangeNotifier {
 
   /// Independent draft carts keyed by shopId -> (productId -> quantity).
   final Map<String, Map<String, int>> cartsByShop = {};
+  final Set<String> _acknowledgedShopOrderIds = {};
 
   int _orderSeq = 1043;
 
   int get unreadNotificationCount => notifications.where((n) => !n.read).length;
+
+  int get pendingReviewCountForActiveShop => orders
+      .where((o) =>
+          o.shopId == activeShop.id &&
+          (o.status == OrderStatus.placed ||
+              o.status == OrderStatus.reviewing ||
+              o.status == OrderStatus.missingItemAlert))
+      .length;
+
+  List<PurchoonyOrder> get unacknowledgedNewOrders => orders
+      .where((o) =>
+          o.shopId == activeShop.id &&
+          o.status == OrderStatus.placed &&
+          !_acknowledgedShopOrderIds.contains(o.id))
+      .toList();
+
+  void acknowledgeShopOrderAlert(String orderId) {
+    _acknowledgedShopOrderIds.add(orderId);
+  }
 
   double get khataBalance =>
       khataEntries.fold<double>(0, (sum, entry) => sum + entry.amount);
@@ -1028,5 +1048,8 @@ class PurchoonyRepository extends ChangeNotifier {
         ],
       ),
     ]);
+    for (final seeded in orders) {
+      _acknowledgedShopOrderIds.add(seeded.id);
+    }
   }
 }

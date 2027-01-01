@@ -24,32 +24,57 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             orderSoundChannel
         ).setMethodCallHandler { call, result ->
-            if (call.method == "play") {
-                try {
-                    playOrderConfirmationMelody()
-                    result.success(null)
-                } catch (error: Exception) {
-                    result.error("ORDER_SOUND_FAILED", error.message, null)
+            when (call.method) {
+                "play" -> {
+                    try {
+                        playOrderConfirmationMelody()
+                        result.success(null)
+                    } catch (error: Exception) {
+                        result.error("ORDER_SOUND_FAILED", error.message, null)
+                    }
                 }
-            } else {
-                result.notImplemented()
+                "playIncomingOrder" -> {
+                    try {
+                        playIncomingOrderMelody()
+                        result.success(null)
+                    } catch (error: Exception) {
+                        result.error("ORDER_SOUND_FAILED", error.message, null)
+                    }
+                }
+                else -> result.notImplemented()
             }
         }
     }
 
     private fun playOrderConfirmationMelody() {
+        playMelody(
+            listOf(
+                523.25 to 140,
+                659.25 to 140,
+                783.99 to 160,
+                1046.50 to 320
+            )
+        )
+    }
+
+    private fun playIncomingOrderMelody() {
+        playMelody(
+            listOf(
+                659.25 to 150,
+                880.00 to 150,
+                1174.66 to 170,
+                1318.51 to 320
+            )
+        )
+    }
+
+    private fun playMelody(notes: List<Pair<Double, Int>>) {
         soundHandler.removeCallbacksAndMessages(null)
         orderTrack?.release()
         orderTrack = null
 
         val sampleRate = 44100
         val gapSamples = sampleRate / 40
-        val notes = listOf(
-            523.25 to 140,
-            659.25 to 140,
-            783.99 to 160,
-            1046.50 to 320
-        )
         val noteSamples = notes.map { (_, durationMs) ->
             sampleRate * durationMs / 1000
         }

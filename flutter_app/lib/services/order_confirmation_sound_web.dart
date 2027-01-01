@@ -3,17 +3,31 @@ import 'package:web/web.dart' as web;
 web.AudioContext? _audioContext;
 
 Future<void> playOrderConfirmationSound() async {
+  // Cheerful 4-note ascending celebratory melody: C5 -> E5 -> G5 -> C6
+  await _playNotes(const [
+    (freq: 523.25, start: 0.00, dur: 0.14),
+    (freq: 659.25, start: 0.12, dur: 0.14),
+    (freq: 783.99, start: 0.24, dur: 0.16),
+    (freq: 1046.50, start: 0.38, dur: 0.34),
+  ]);
+}
+
+Future<void> playIncomingOrderMelody() async {
+  // Distinct rising shopkeeper alert chime: E5 -> A5 -> D6 -> E6
+  await _playNotes(const [
+    (freq: 659.25, start: 0.00, dur: 0.15),
+    (freq: 880.00, start: 0.14, dur: 0.15),
+    (freq: 1174.66, start: 0.28, dur: 0.17),
+    (freq: 1318.51, start: 0.44, dur: 0.32),
+  ]);
+}
+
+Future<void> _playNotes(
+  List<({double freq, double start, double dur})> notes,
+) async {
   try {
     final context = _audioContext ??= web.AudioContext();
     context.resume();
-
-    // Cheerful 4-note ascending celebratory melody: C5 -> E5 -> G5 -> C6
-    const notes = <({double freq, double start, double dur})>[
-      (freq: 523.25, start: 0.00, dur: 0.14),
-      (freq: 659.25, start: 0.12, dur: 0.14),
-      (freq: 783.99, start: 0.24, dur: 0.16),
-      (freq: 1046.50, start: 0.38, dur: 0.34),
-    ];
 
     final base = context.currentTime;
     for (final note in notes) {
