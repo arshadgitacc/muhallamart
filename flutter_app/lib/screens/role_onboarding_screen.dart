@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-enum UserRole { customer, shopkeeper }
+import '../models/models.dart';
+export '../models/models.dart' show UserRole;
 
 class RoleOnboardingResult {
   const RoleOnboardingResult({

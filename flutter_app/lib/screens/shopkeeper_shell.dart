@@ -208,6 +208,11 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
                   style: TextStyle(color: Color(0xFF86EFAC), fontWeight: FontWeight.w600),
                 ),
               ),
+              IconButton(
+                tooltip: 'Sign out',
+                onPressed: () => widget.repo.signOut(),
+                icon: const Icon(Icons.logout_rounded, color: Colors.white),
+              ),
             ],
           ),
           body: screens[_index],

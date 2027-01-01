@@ -1,5 +1,114 @@
 import 'dart:math' as math;
 
+enum UserRole { customer, shopkeeper }
+
+enum ShopOnboardingStatus { none, pendingApproval, approved, rejected }
+
+extension ShopOnboardingStatusLabel on ShopOnboardingStatus {
+  String get label {
+    switch (this) {
+      case ShopOnboardingStatus.none:
+        return 'Not Submitted';
+      case ShopOnboardingStatus.pendingApproval:
+        return 'Pending Admin Approval';
+      case ShopOnboardingStatus.approved:
+        return 'Approved & Live';
+      case ShopOnboardingStatus.rejected:
+        return 'Changes Requested';
+    }
+  }
+
+  String get dbValue {
+    switch (this) {
+      case ShopOnboardingStatus.none:
+        return 'none';
+      case ShopOnboardingStatus.pendingApproval:
+        return 'pending_approval';
+      case ShopOnboardingStatus.approved:
+        return 'approved';
+      case ShopOnboardingStatus.rejected:
+        return 'rejected';
+    }
+  }
+
+  static ShopOnboardingStatus fromDb(String? raw) {
+    switch (raw) {
+      case 'pending_approval':
+        return ShopOnboardingStatus.pendingApproval;
+      case 'approved':
+        return ShopOnboardingStatus.approved;
+      case 'rejected':
+        return ShopOnboardingStatus.rejected;
+      default:
+        return ShopOnboardingStatus.none;
+    }
+  }
+}
+
+class AuthAccount {
+  AuthAccount({
+    required this.id,
+    required this.email,
+    required this.fullName,
+    required this.phone,
+    required this.areaColony,
+    required this.role,
+    this.emailVerified = false,
+  });
+
+  final String id;
+  final String email;
+  String fullName;
+  String phone;
+  String areaColony;
+  UserRole role;
+  bool emailVerified;
+}
+
+class ShopOnboardingRequest {
+  ShopOnboardingRequest({
+    required this.id,
+    required this.ownerId,
+    required this.ownerEmail,
+    required this.shopName,
+    required this.ownerName,
+    required this.phone,
+    required this.streetLandmark,
+    required this.areaColony,
+    required this.openTime,
+    required this.closeTime,
+    required this.minOrderAmount,
+    required this.categories,
+    this.latitude,
+    this.longitude,
+    this.businessNotes = '',
+    this.status = ShopOnboardingStatus.pendingApproval,
+    this.adminNotes,
+    required this.submittedAt,
+    this.reviewedAt,
+  });
+
+  final String id;
+  final String ownerId;
+  final String ownerEmail;
+  String shopName;
+  String ownerName;
+  String phone;
+  String streetLandmark;
+  String areaColony;
+  String openTime;
+  String closeTime;
+  double minOrderAmount;
+  List<String> categories;
+  double? latitude;
+  double? longitude;
+  String businessNotes;
+  ShopOnboardingStatus status;
+  String? adminNotes;
+  DateTime submittedAt;
+  DateTime? reviewedAt;
+}
+
 enum OrderStatus {
   placed,
   reviewing,

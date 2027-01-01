@@ -1,14 +1,49 @@
-import 'package:flutter/foundation.dart';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../config/supabase_config.dart';
 import '../models/models.dart';
 import 'scan_feedback.dart';
+import 'supabase_service.dart';
+
+enum EmailOtpPurpose { signup, login, recovery }
+
+class AuthActionResult {
+  const AuthActionResult({
+    required this.success,
+    this.requiresOtp = false,
+    this.demoOtpCode,
+    this.message,
+  });
+
+  final bool success;
+  final bool requiresOtp;
+  final String? demoOtpCode;
+  final String? message;
+}
+
+class _LocalAuthRecord {
+  _LocalAuthRecord({
+    required this.account,
+    required this.password,
+    this.ownedShopId,
+  });
+
+  final AuthAccount account;
+  String password;
+  String? ownedShopId;
+}
 
 /// Unified state repository powering both Customer Mode and Shopkeeper Mode
-/// with zero-setup local demo data so the app runs immediately in Android Studio.
+/// with zero-setup local demo data and ready-to-use Supabase Auth/DB hooks.
 class PurchoonyRepository extends ChangeNotifier {
   PurchoonyRepository() {
     _seedDemoData();
   }
+
+  final SupabaseService _supabase = SupabaseService();
 
   String customerName = 'Ramesh Kumar';
   String customerPhone = '+919845012345';
@@ -45,6 +80,29 @@ class PurchoonyRepository extends ChangeNotifier {
   /// Independent draft carts keyed by shopId -> (productId -> quantity).
   final Map<String, Map<String, int>> cartsByShop = {};
   final Set<String> _acknowledgedShopOrderIds = {};
+
+  final Map<String, _LocalAuthRecord> _localUsers = {};
+  final Map<String, String> _pendingOtpByEmail = {};
+  final Map<String, ShopOnboardingRequest> _onboardingByOwnerId = {};
+
+  AuthAccount? currentAccount;
+  String? ownedShopId;
+  bool get isSignedIn => currentAccount != null;
+  bool get isEmailVerified => currentAccount?.emailVerified ?? false;
+  UserRole get activeRole => currentAccount?.role ?? UserRole.customer;
+
+  ShopOnboardingRequest? get currentOnboardingRequest =>
+      currentAccount == null ? null : _onboardingByOwnerId[currentAccount!.id];
+
+  ShopOnboardingStatus get onboardingStatus {
+    if (ownedShopId != null) return ShopOnboardingStatus.approved;
+    return currentOnboardingRequest?.status ?? ShopOnboardingStatus.none;
+  }
+
+  bool get isOwnedShopApproved =>
+      currentAccount?.role == UserRole.shopkeeper &&
+      onboardingStatus == ShopOnboardingStatus.approved &&
+      ownedShopId != null;
 
   int _orderSeq = 1043;
 
@@ -116,9 +174,472 @@ class PurchoonyRepository extends ChangeNotifier {
   void updateUserIdentity({
     required String area,
     required String phone,
+    String? name,
   }) {
     areaColony = area;
     customerPhone = phone;
+    if (name != null && name.trim().isNotEmpty) {
+      customerName = name.trim();
+    }
+    notifyListeners();
+  }
+
+  String _generateDemoOtp() {
+    final code = 100000 + math.Random().nextInt(900000);
+    return '$code';
+  }
+
+  Future<AuthActionResult> signUpWithEmail({
+    required String email,
+    required String password,
+    required String fullName,
+    required String phone,
+    required String areaColony,
+    required UserRole role,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        final res = await _supabase.signUpWithEmail(
+          email: normalizedEmail,
+          password: password,
+          fullName: fullName,
+          phone: phone,
+          areaColony: areaColony,
+          role: role,
+        );
+        currentAccount = AuthAccount(
+          id: res.user?.id ?? 'sb-${DateTime.now().millisecondsSinceEpoch}',
+          email: normalizedEmail,
+          fullName: fullName.trim(),
+          phone: phone.trim(),
+          areaColony: areaColony.trim(),
+          role: role,
+          emailVerified: res.session != null,
+        );
+        updateUserIdentity(
+          area: areaColony.trim(),
+          phone: phone.trim(),
+          name: fullName.trim(),
+        );
+        if (res.session != null) {
+          await _supabase.upsertProfile(
+            fullName: fullName,
+            email: normalizedEmail,
+            phone: phone,
+            areaColony: areaColony,
+            role: role,
+            emailVerified: true,
+          );
+          return const AuthActionResult(success: true);
+        }
+        return const AuthActionResult(
+          success: true,
+          requiresOtp: true,
+          message: 'Enter the 6-digit verification code sent to your email.',
+        );
+      } catch (e) {
+        return AuthActionResult(success: false, message: e.toString());
+      }
+    }
+
+    if (_localUsers.containsKey(normalizedEmail)) {
+      return const AuthActionResult(
+        success: false,
+        message: 'An account with this email already exists. Please sign in.',
+      );
+    }
+
+    final account = AuthAccount(
+      id: 'usr-${DateTime.now().millisecondsSinceEpoch}',
+      email: normalizedEmail,
+      fullName: fullName.trim(),
+      phone: phone.trim(),
+      areaColony: areaColony.trim(),
+      role: role,
+      emailVerified: false,
+    );
+    _localUsers[normalizedEmail] = _LocalAuthRecord(
+      account: account,
+      password: password,
+    );
+    currentAccount = account;
+    ownedShopId = null;
+    updateUserIdentity(
+      area: areaColony.trim(),
+      phone: phone.trim(),
+      name: fullName.trim(),
+    );
+
+    final otp = _generateDemoOtp();
+    _pendingOtpByEmail[normalizedEmail] = otp;
+    notifyListeners();
+    return AuthActionResult(
+      success: true,
+      requiresOtp: true,
+      demoOtpCode: otp,
+      message: 'Verification OTP sent to $normalizedEmail.',
+    );
+  }
+
+  Future<AuthActionResult> loginWithEmail({
+    required String email,
+    required String password,
+    UserRole? preferredRole,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        await _supabase.signInWithEmail(
+          email: normalizedEmail,
+          password: password,
+        );
+        await _hydrateSupabaseSession(fallbackRole: preferredRole);
+        return const AuthActionResult(success: true);
+      } catch (e) {
+        final msg = e.toString();
+        if (msg.toLowerCase().contains('email not confirmed')) {
+          return AuthActionResult(
+            success: false,
+            requiresOtp: true,
+            message: 'Please verify your email OTP before continuing.',
+          );
+        }
+        return AuthActionResult(success: false, message: msg);
+      }
+    }
+
+    final record = _localUsers[normalizedEmail];
+    if (record == null) {
+      return const AuthActionResult(
+        success: false,
+        message: 'No account found for this email. Try Sign Up or use a demo login.',
+      );
+    }
+    if (record.password != password) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Incorrect password. Use Forgot Password if needed.',
+      );
+    }
+
+    currentAccount = record.account;
+    ownedShopId = record.ownedShopId;
+    if (ownedShopId != null) {
+      activeShopId = ownedShopId!;
+    }
+    updateUserIdentity(
+      area: record.account.areaColony,
+      phone: record.account.phone,
+      name: record.account.fullName,
+    );
+
+    if (!record.account.emailVerified) {
+      final otp = _generateDemoOtp();
+      _pendingOtpByEmail[normalizedEmail] = otp;
+      notifyListeners();
+      return AuthActionResult(
+        success: true,
+        requiresOtp: true,
+        demoOtpCode: otp,
+        message: 'Email not verified yet. Enter the OTP sent to $normalizedEmail.',
+      );
+    }
+    notifyListeners();
+    return const AuthActionResult(success: true);
+  }
+
+  Future<AuthActionResult> sendEmailLoginOtp(String email) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        await _supabase.sendEmailSignInOtp(normalizedEmail);
+        return AuthActionResult(
+          success: true,
+          requiresOtp: true,
+          message: '6-digit sign-in OTP sent to $normalizedEmail.',
+        );
+      } catch (e) {
+        return AuthActionResult(success: false, message: e.toString());
+      }
+    }
+
+    final record = _localUsers[normalizedEmail];
+    if (record == null) {
+      return const AuthActionResult(
+        success: false,
+        message: 'No account found for this email. Sign up first.',
+      );
+    }
+    final otp = _generateDemoOtp();
+    _pendingOtpByEmail[normalizedEmail] = otp;
+    return AuthActionResult(
+      success: true,
+      requiresOtp: true,
+      demoOtpCode: otp,
+      message: 'Sign-in OTP sent to $normalizedEmail.',
+    );
+  }
+
+  Future<AuthActionResult> resendEmailOtp({
+    required String email,
+    required EmailOtpPurpose purpose,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        final type = purpose == EmailOtpPurpose.signup
+            ? OtpType.signup
+            : purpose == EmailOtpPurpose.recovery
+                ? OtpType.recovery
+                : OtpType.email;
+        if (purpose == EmailOtpPurpose.recovery) {
+          await _supabase.sendPasswordResetOtp(normalizedEmail);
+        } else {
+          await _supabase.resendEmailOtp(email: normalizedEmail, type: type);
+        }
+        return AuthActionResult(
+          success: true,
+          requiresOtp: true,
+          message: 'A new 6-digit OTP was sent to $normalizedEmail.',
+        );
+      } catch (e) {
+        return AuthActionResult(success: false, message: e.toString());
+      }
+    }
+
+    final otp = _generateDemoOtp();
+    _pendingOtpByEmail[normalizedEmail] = otp;
+    return AuthActionResult(
+      success: true,
+      requiresOtp: true,
+      demoOtpCode: otp,
+      message: 'Fresh OTP sent to $normalizedEmail.',
+    );
+  }
+
+  Future<AuthActionResult> verifyEmailOtp({
+    required String email,
+    required String code,
+    required EmailOtpPurpose purpose,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final token = code.trim();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        final otpType = purpose == EmailOtpPurpose.signup
+            ? OtpType.signup
+            : purpose == EmailOtpPurpose.recovery
+                ? OtpType.recovery
+                : OtpType.email;
+        await _supabase.verifyEmailOtp(
+          email: normalizedEmail,
+          token: token,
+          type: otpType,
+        );
+        if (currentAccount != null) {
+          await _supabase.upsertProfile(
+            fullName: currentAccount!.fullName,
+            email: normalizedEmail,
+            phone: currentAccount!.phone,
+            areaColony: currentAccount!.areaColony,
+            role: currentAccount!.role,
+            emailVerified: true,
+          );
+        }
+        await _hydrateSupabaseSession();
+        return const AuthActionResult(success: true);
+      } catch (e) {
+        return AuthActionResult(success: false, message: e.toString());
+      }
+    }
+
+    final expected = _pendingOtpByEmail[normalizedEmail];
+    if (expected == null || expected != token) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Invalid or expired 6-digit OTP code.',
+      );
+    }
+
+    final record = _localUsers[normalizedEmail];
+    if (record == null) {
+      return const AuthActionResult(success: false, message: 'Account not found.');
+    }
+
+    _pendingOtpByEmail.remove(normalizedEmail);
+    record.account.emailVerified = true;
+    currentAccount = record.account;
+    ownedShopId = record.ownedShopId;
+    if (ownedShopId != null) {
+      activeShopId = ownedShopId!;
+    }
+    updateUserIdentity(
+      area: record.account.areaColony,
+      phone: record.account.phone,
+      name: record.account.fullName,
+    );
+    notifyListeners();
+    return const AuthActionResult(success: true);
+  }
+
+  Future<AuthActionResult> sendForgotPasswordOtp(String email) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        await _supabase.sendPasswordResetOtp(normalizedEmail);
+        return AuthActionResult(
+          success: true,
+          requiresOtp: true,
+          message: 'Password recovery OTP sent to $normalizedEmail.',
+        );
+      } catch (e) {
+        return AuthActionResult(success: false, message: e.toString());
+      }
+    }
+
+    if (!_localUsers.containsKey(normalizedEmail)) {
+      return const AuthActionResult(
+        success: false,
+        message: 'No account is registered with that email address.',
+      );
+    }
+    final otp = _generateDemoOtp();
+    _pendingOtpByEmail[normalizedEmail] = otp;
+    return AuthActionResult(
+      success: true,
+      requiresOtp: true,
+      demoOtpCode: otp,
+      message: 'Password reset OTP sent to $normalizedEmail.',
+    );
+  }
+
+  Future<AuthActionResult> resetPasswordWithOtp({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final token = code.trim();
+    if (SupabaseConfig.isConfigured) {
+      try {
+        await _supabase.verifyRecoveryOtpAndSetPassword(
+          email: normalizedEmail,
+          token: token,
+          newPassword: newPassword,
+        );
+        await _hydrateSupabaseSession();
+        return const AuthActionResult(
+          success: true,
+          message: 'Password updated successfully.',
+        );
+      } catch (e) {
+        return AuthActionResult(success: false, message: e.toString());
+      }
+    }
+
+    final expected = _pendingOtpByEmail[normalizedEmail];
+    if (expected == null || expected != token) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Invalid or expired OTP code.',
+      );
+    }
+    final record = _localUsers[normalizedEmail];
+    if (record == null) {
+      return const AuthActionResult(success: false, message: 'Account not found.');
+    }
+
+    _pendingOtpByEmail.remove(normalizedEmail);
+    record.password = newPassword;
+    record.account.emailVerified = true;
+    notifyListeners();
+    return const AuthActionResult(
+      success: true,
+      message: 'Password reset! You can now sign in with your new password.',
+    );
+  }
+
+  Future<void> signOut() async {
+    if (SupabaseConfig.isConfigured) {
+      await _supabase.signOut();
+    }
+    currentAccount = null;
+    ownedShopId = null;
+    notifyListeners();
+  }
+
+  void switchRole(UserRole nextRole) {
+    if (currentAccount == null) return;
+    currentAccount!.role = nextRole;
+    notifyListeners();
+  }
+
+  Future<void> _hydrateSupabaseSession({UserRole? fallbackRole}) async {
+    final user = _supabase.currentUser;
+    if (user == null) return;
+    final profile = await _supabase.fetchMyProfile();
+    final roleStr = (profile?['role'] as String?) ??
+        (user.userMetadata?['role'] as String?) ??
+        (fallbackRole?.name ?? 'customer');
+    final parsedRole =
+        roleStr == 'shopkeeper' ? UserRole.shopkeeper : UserRole.customer;
+
+    final fullName = (profile?['full_name'] as String?) ??
+        (user.userMetadata?['full_name'] as String?) ??
+        customerName;
+    final phone = (profile?['phone'] as String?) ??
+        (user.userMetadata?['phone'] as String?) ??
+        customerPhone;
+    final area = (profile?['area_colony'] as String?) ??
+        (user.userMetadata?['area_colony'] as String?) ??
+        areaColony;
+
+    currentAccount = AuthAccount(
+      id: user.id,
+      email: user.email ?? '',
+      fullName: fullName,
+      phone: phone,
+      areaColony: area,
+      role: parsedRole,
+      emailVerified: user.emailConfirmedAt != null,
+    );
+    updateUserIdentity(area: area, phone: phone, name: fullName);
+
+    final reqRow = await _supabase.fetchMyShopOnboardingRequest();
+    if (reqRow != null) {
+      _onboardingByOwnerId[user.id] = ShopOnboardingRequest(
+        id: reqRow['id'] as String,
+        ownerId: user.id,
+        ownerEmail: (reqRow['owner_email'] as String?) ?? (user.email ?? ''),
+        shopName: reqRow['shop_name'] as String,
+        ownerName: reqRow['owner_name'] as String,
+        phone: reqRow['phone'] as String,
+        streetLandmark: reqRow['street_landmark'] as String,
+        areaColony: reqRow['area_colony'] as String,
+        openTime: (reqRow['open_time'] as String?) ?? '7:00 AM',
+        closeTime: (reqRow['close_time'] as String?) ?? '10:00 PM',
+        minOrderAmount: ((reqRow['min_order_amount'] as num?) ?? 0).toDouble(),
+        categories: List<String>.from(reqRow['categories'] ?? const []),
+        latitude: (reqRow['latitude'] as num?)?.toDouble(),
+        longitude: (reqRow['longitude'] as num?)?.toDouble(),
+        businessNotes: (reqRow['business_notes'] as String?) ?? '',
+        status: ShopOnboardingStatusLabel.fromDb(reqRow['status'] as String?),
+        adminNotes: reqRow['admin_notes'] as String?,
+        submittedAt: DateTime.tryParse('${reqRow['created_at']}') ?? DateTime.now(),
+        reviewedAt: reqRow['reviewed_at'] != null
+            ? DateTime.tryParse('${reqRow['reviewed_at']}')
+            : null,
+      );
+    }
+
+    final approvedShop = await _supabase.fetchMyApprovedShop();
+    if (approvedShop != null) {
+      ownedShopId = approvedShop['id'] as String;
+      activeShopId = ownedShopId!;
+    } else {
+      ownedShopId = null;
+    }
     notifyListeners();
   }
 
@@ -205,11 +726,143 @@ class PurchoonyRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<ShopOnboardingRequest> submitShopOnboardingRequest({
+    required String shopName,
+    required String ownerName,
+    required String phone,
+    required String streetLandmark,
+    required String area,
+    required String openTime,
+    required String closeTime,
+    required double minOrderAmount,
+    required List<String> categories,
+    double? latitude,
+    double? longitude,
+    String businessNotes = '',
+  }) async {
+    final account = currentAccount;
+    final ownerId = account?.id ?? 'usr-guest';
+    final ownerEmail = account?.email ?? 'owner@purchoony.in';
+    final shopLat = latitude ?? userLocation.latitude;
+    final shopLng = longitude ?? userLocation.longitude;
+
+    if (SupabaseConfig.isConfigured && account != null) {
+      final row = await _supabase.submitShopOnboardingRequest(
+        ownerEmail: ownerEmail,
+        shopName: shopName,
+        ownerName: ownerName,
+        phone: phone,
+        streetLandmark: streetLandmark,
+        areaColony: area,
+        openTime: openTime,
+        closeTime: closeTime,
+        minOrderAmount: minOrderAmount,
+        categories: categories,
+        latitude: shopLat,
+        longitude: shopLng,
+        businessNotes: businessNotes,
+      );
+      final req = ShopOnboardingRequest(
+        id: row['id'] as String,
+        ownerId: ownerId,
+        ownerEmail: ownerEmail,
+        shopName: shopName.trim(),
+        ownerName: ownerName.trim(),
+        phone: phone.trim(),
+        streetLandmark: streetLandmark.trim(),
+        areaColony: area.trim(),
+        openTime: openTime.trim(),
+        closeTime: closeTime.trim(),
+        minOrderAmount: minOrderAmount,
+        categories: List<String>.from(categories),
+        latitude: shopLat,
+        longitude: shopLng,
+        businessNotes: businessNotes.trim(),
+        status: ShopOnboardingStatus.pendingApproval,
+        submittedAt: DateTime.now(),
+      );
+      _onboardingByOwnerId[ownerId] = req;
+      notifyListeners();
+      return req;
+    }
+
+    final existing = _onboardingByOwnerId[ownerId];
+    final req = ShopOnboardingRequest(
+      id: existing?.id ?? 'REQ-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+      ownerId: ownerId,
+      ownerEmail: ownerEmail,
+      shopName: shopName.trim(),
+      ownerName: ownerName.trim(),
+      phone: phone.trim(),
+      streetLandmark: streetLandmark.trim(),
+      areaColony: area.trim(),
+      openTime: openTime.trim(),
+      closeTime: closeTime.trim(),
+      minOrderAmount: minOrderAmount,
+      categories: List<String>.from(categories),
+      latitude: shopLat,
+      longitude: shopLng,
+      businessNotes: businessNotes.trim(),
+      status: ShopOnboardingStatus.pendingApproval,
+      submittedAt: DateTime.now(),
+    );
+    _onboardingByOwnerId[ownerId] = req;
+    ownedShopId = null;
+    pushNotification(
+      title: 'Shop onboarding request submitted',
+      body: '${req.shopName} is awaiting admin verification before going live.',
+    );
+    notifyListeners();
+    return req;
+  }
+
+  Future<ShopOnboardingStatus> refreshShopOnboardingStatus() async {
+    if (SupabaseConfig.isConfigured) {
+      await _hydrateSupabaseSession();
+    }
+    return onboardingStatus;
+  }
+
+  /// Preview helper (for local testing before Admin app is built):
+  /// simulates background admin approval so the shop goes live immediately.
+  KiranaShop? simulateAdminApprovalForDemo() {
+    final req = currentOnboardingRequest;
+    if (req == null || currentAccount == null) return null;
+    final shop = registerShop(
+      name: req.shopName,
+      ownerName: req.ownerName,
+      phone: req.phone,
+      streetLandmark: req.streetLandmark,
+      area: req.areaColony,
+      openTime: req.openTime,
+      closeTime: req.closeTime,
+      minOrderAmount: req.minOrderAmount,
+      categories: req.categories,
+      latitude: req.latitude,
+      longitude: req.longitude,
+    );
+    req.status = ShopOnboardingStatus.approved;
+    req.reviewedAt = DateTime.now();
+    req.adminNotes = 'Approved in background review.';
+    ownedShopId = shop.id;
+    final record = _localUsers[currentAccount!.email];
+    if (record != null) {
+      record.ownedShopId = shop.id;
+    }
+    pushNotification(
+      title: '${shop.name} approved & onboarded',
+      body: 'Your store is now live for nearby customers in ${shop.areaColony}.',
+    );
+    notifyListeners();
+    return shop;
+  }
+
   KiranaShop registerShop({
     required String name,
     required String ownerName,
     required String phone,
     required String streetLandmark,
+    String? area,
     required String openTime,
     required String closeTime,
     required double minOrderAmount,
@@ -226,7 +879,7 @@ class PurchoonyRepository extends ChangeNotifier {
       ownerName: ownerName,
       phone: phone,
       streetLandmark: streetLandmark,
-      areaColony: areaColony,
+      areaColony: (area != null && area.trim().isNotEmpty) ? area.trim() : areaColony,
       walkDistanceLabel: 'Location saved',
       openTime: openTime,
       closeTime: closeTime,
@@ -1051,5 +1704,63 @@ class PurchoonyRepository extends ChangeNotifier {
     for (final seeded in orders) {
       _acknowledgedShopOrderIds.add(seeded.id);
     }
+
+    // Seed demo auth accounts for instant zero-config testing in Android Studio.
+    _localUsers['ramesh@purchoony.in'] = _LocalAuthRecord(
+      password: 'Password@1',
+      account: AuthAccount(
+        id: 'demo-customer-1',
+        email: 'ramesh@purchoony.in',
+        fullName: customerName,
+        phone: customerPhone,
+        areaColony: areaColony,
+        role: UserRole.customer,
+        emailVerified: true,
+      ),
+    );
+    _localUsers['newshop@purchoony.in'] = _LocalAuthRecord(
+      password: 'Password@1',
+      account: AuthAccount(
+        id: 'demo-shopkeeper-new',
+        email: 'newshop@purchoony.in',
+        fullName: 'Kiran Patel',
+        phone: '+919845099112',
+        areaColony: areaColony,
+        role: UserRole.shopkeeper,
+        emailVerified: true,
+      ),
+    );
+    _localUsers['lakshmi@purchoony.in'] = _LocalAuthRecord(
+      password: 'Password@1',
+      ownedShopId: 'shop-1',
+      account: AuthAccount(
+        id: 'demo-shopkeeper-approved',
+        email: 'lakshmi@purchoony.in',
+        fullName: 'Venkatesh Rao',
+        phone: '+919845067890',
+        areaColony: areaColony,
+        role: UserRole.shopkeeper,
+        emailVerified: true,
+      ),
+    );
+    _onboardingByOwnerId['demo-shopkeeper-approved'] = ShopOnboardingRequest(
+      id: 'REQ-1001',
+      ownerId: 'demo-shopkeeper-approved',
+      ownerEmail: 'lakshmi@purchoony.in',
+      shopName: 'Sri Lakshmi Provision Store',
+      ownerName: 'Venkatesh Rao',
+      phone: '+919845067890',
+      streetLandmark: '4th Block Main Road, Near Bus Stop',
+      areaColony: areaColony,
+      openTime: '7:00 AM',
+      closeTime: '10:00 PM',
+      minOrderAmount: 100,
+      categories: const ['Atta & Rice', 'Dal & Pulses', 'Oil & Ghee', 'Dairy', 'Spices & Staples'],
+      latitude: 12.9729,
+      longitude: 77.6424,
+      status: ShopOnboardingStatus.approved,
+      submittedAt: now.subtract(const Duration(days: 7)),
+      reviewedAt: now.subtract(const Duration(days: 6)),
+    );
   }
 }

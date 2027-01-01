@@ -5,6 +5,8 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   role text not null check (role in ('customer', 'shopkeeper')) default 'customer',
   full_name text not null,
+  email text unique,
+  email_verified boolean not null default false,
   phone text not null unique,
   area_colony text not null,
   default_lat double precision,
@@ -41,7 +43,36 @@ create table if not exists public.shops (
   min_order_amount numeric(10,2) not null default 0,
   categories text[] not null default '{}',
   is_open boolean not null default true,
+  approval_status text not null default 'pending_approval' check (
+    approval_status in ('pending_approval', 'approved', 'rejected')
+  ),
   created_at timestamptz not null default now()
+);
+
+create table if not exists public.shop_onboarding_requests (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references public.profiles(id) on delete cascade,
+  owner_email text not null,
+  shop_name text not null,
+  owner_name text not null,
+  phone text not null,
+  street_landmark text not null,
+  area_colony text not null,
+  latitude double precision,
+  longitude double precision,
+  open_time text not null default '7:00 AM',
+  close_time text not null default '10:00 PM',
+  min_order_amount numeric(10,2) not null default 0,
+  categories text[] not null default '{}',
+  business_notes text default '',
+  status text not null default 'pending_approval' check (
+    status in ('pending_approval', 'approved', 'rejected')
+  ),
+  admin_notes text,
+  reviewed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (owner_id)
 );
 
 create table if not exists public.master_products (
@@ -188,7 +219,8 @@ returns table (
       )))
     )::numeric, 2)::double precision as distance_km
   from public.shops s
-  where s.latitude is not null
+  where s.approval_status = 'approved'
+    and s.latitude is not null
     and s.longitude is not null
     and (
       6371 * acos(least(1.0, greatest(-1.0,
@@ -238,6 +270,8 @@ alter table public.order_items enable row level security;
 alter table public.order_status_logs enable row level security;
 alter table public.order_issues enable row level security;
 
+alter table public.shop_onboarding_requests enable row level security;
+
 create policy "Users manage own profile"
   on public.profiles for all to authenticated
   using (id = auth.uid()) with check (id = auth.uid());
@@ -246,11 +280,16 @@ create policy "Customers manage own addresses"
   on public.addresses for all to authenticated
   using (customer_id = auth.uid()) with check (customer_id = auth.uid());
 
-create policy "Authenticated users read shops"
-  on public.shops for select to authenticated using (true);
+create policy "Authenticated users read approved or own shops"
+  on public.shops for select to authenticated
+  using (approval_status = 'approved' or owner_id = auth.uid());
 
 create policy "Owners manage own shop"
   on public.shops for all to authenticated
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+create policy "Owners manage own onboarding requests"
+  on public.shop_onboarding_requests for all to authenticated
   using (owner_id = auth.uid()) with check (owner_id = auth.uid());
 
 create policy "Authenticated users read master catalog"

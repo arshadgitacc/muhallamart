@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/supabase_config.dart';
+import 'models/models.dart';
+import 'screens/auth_screen.dart';
 import 'screens/customer_shell.dart';
-import 'screens/role_onboarding_screen.dart';
 import 'screens/shop_registration_screen.dart';
 import 'screens/shopkeeper_shell.dart';
 import 'services/purchoony_repository.dart';
@@ -32,9 +33,6 @@ class PurchoonyApp extends StatefulWidget {
 
 class _PurchoonyAppState extends State<PurchoonyApp> {
   final PurchoonyRepository _repo = PurchoonyRepository();
-  bool _onboarded = false;
-  UserRole _role = UserRole.customer;
-  bool _needsShopSetup = false;
 
   @override
   void dispose() {
@@ -44,44 +42,36 @@ class _PurchoonyAppState extends State<PurchoonyApp> {
 
   @override
   Widget build(BuildContext context) {
-    Widget home;
-    if (!_onboarded) {
-      home = RoleOnboardingScreen(
-        initialArea: _repo.areaColony,
-        onContinue: (result) async {
-          _repo.updateUserIdentity(
-            area: result.areaColony,
-            phone: result.phoneNumber,
+    return AnimatedBuilder(
+      animation: _repo,
+      builder: (context, _) {
+        Widget home;
+        if (!_repo.isSignedIn || !_repo.isEmailVerified) {
+          home = AuthScreen(repo: _repo);
+        } else if (_repo.activeRole == UserRole.customer) {
+          home = CustomerShell(
+            repo: _repo,
+            onSwitchToShopMode: () => _repo.switchRole(UserRole.shopkeeper),
           );
-          setState(() {
-            _role = result.role;
-            _onboarded = true;
-            _needsShopSetup = result.role == UserRole.shopkeeper && _repo.shops.isEmpty;
-          });
-        },
-      );
-    } else if (_role == UserRole.customer) {
-      home = CustomerShell(
-        repo: _repo,
-        onSwitchToShopMode: () => setState(() => _role = UserRole.shopkeeper),
-      );
-    } else if (_needsShopSetup) {
-      home = ShopRegistrationScreen(
-        repo: _repo,
-        onRegistered: () => setState(() => _needsShopSetup = false),
-      );
-    } else {
-      home = ShopkeeperShell(
-        repo: _repo,
-        onSwitchToCustomerMode: () => setState(() => _role = UserRole.customer),
-      );
-    }
+        } else if (_repo.isOwnedShopApproved) {
+          home = ShopkeeperShell(
+            repo: _repo,
+            onSwitchToCustomerMode: () => _repo.switchRole(UserRole.customer),
+          );
+        } else {
+          home = ShopRegistrationScreen(
+            repo: _repo,
+            onSwitchToCustomerMode: () => _repo.switchRole(UserRole.customer),
+          );
+        }
 
-    return MaterialApp(
-      title: 'Purchoony',
-      debugShowCheckedModeBanner: false,
-      theme: buildPurchoonyTheme(),
-      home: home,
+        return MaterialApp(
+          title: 'Purchoony',
+          debugShowCheckedModeBanner: false,
+          theme: buildPurchoonyTheme(),
+          home: home,
+        );
+      },
     );
   }
 }

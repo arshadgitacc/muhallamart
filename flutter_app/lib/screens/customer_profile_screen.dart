@@ -113,6 +113,28 @@ class CustomerProfileScreen extends StatelessWidget {
                     children: [
                       Text(repo.customerName, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 4),
+                      if (repo.currentAccount != null) ...[
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                repo.currentAccount!.email,
+                                style: const TextStyle(color: PurchoonyColors.inkMuted),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (repo.isEmailVerified) ...[
+                              const SizedBox(width: 6),
+                              const Icon(
+                                Icons.verified_rounded,
+                                size: 16,
+                                color: PurchoonyColors.brandGreen,
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                      ],
                       Text(repo.customerPhone, style: const TextStyle(color: PurchoonyColors.inkMuted)),
                       const SizedBox(height: 2),
                       Text('Area: ${repo.areaColony}', style: const TextStyle(color: PurchoonyColors.inkMuted)),
@@ -215,6 +237,15 @@ class CustomerProfileScreen extends StatelessWidget {
                       title: const Text('Switch to Shop Owner Mode'),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: onSwitchToShopMode,
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.logout_rounded, color: Color(0xFFB91C1C)),
+                      title: const Text(
+                        'Sign Out',
+                        style: TextStyle(color: Color(0xFFB91C1C), fontWeight: FontWeight.w600),
+                      ),
+                      onTap: () => repo.signOut(),
                     ),
                   ],
                 ),
