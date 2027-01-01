@@ -1434,11 +1434,37 @@ class PurchoonyRepository extends ChangeNotifier {
     String voiceOrListNote = '',
     String? slipPhotoPath,
   }) {
+    // Enforce strict Cash on Delivery (COD) only
+    final effectivePayment = PaymentMethod.cod;
+
+    if (!shops.any((s) => s.id == shop.id)) {
+      throw ArgumentError('Shop does not exist.');
+    }
+    if (!shop.isOpen) {
+      throw StateError('Shop is currently closed and not accepting orders.');
+    }
+
     final inv = inventoryForShop(shop.id);
     final shopCart = cartForShop(shop.id);
+    if (shopCart.isEmpty && voiceOrListNote.trim().isEmpty) {
+      throw StateError('Cart is empty.');
+    }
+
     final items = <OrderItem>[];
     shopCart.forEach((productId, qty) {
-      final invItem = inv.firstWhere((i) => i.product.id == productId);
+      if (qty <= 0) return;
+      final match = inv.where((i) => i.product.id == productId);
+      if (match.isEmpty) {
+        throw StateError('Product $productId does not belong to shop inventory.');
+      }
+      final invItem = match.first;
+      if (!invItem.isStocked) {
+        throw StateError('Product ${invItem.product.name} is out of stock.');
+      }
+      if (invItem.price <= 0) {
+        throw StateError('Invalid product price for ${invItem.product.name}.');
+      }
+
       items.add(
         OrderItem(
           id: generateUuidV4(),
@@ -1454,7 +1480,17 @@ class PurchoonyRepository extends ChangeNotifier {
       );
     });
 
+    // Prevent duplicate order creation on rapid retries within 3 seconds
     final now = DateTime.now();
+    if (orders.isNotEmpty) {
+      final lastOrder = orders.first;
+      if (lastOrder.shopId == shop.id &&
+          now.difference(lastOrder.placedAt).inSeconds < 3 &&
+          lastOrder.items.length == items.length) {
+        return lastOrder;
+      }
+    }
+
     final order = PurchoonyOrder(
       id: generateUuidV4(),
       orderCode: 'PC-$_orderSeq',
@@ -1469,34 +1505,23 @@ class PurchoonyRepository extends ChangeNotifier {
       status: OrderStatus.placed,
       placedAt: now,
       deliverySlot: deliverySlot,
-      paymentMethod: paymentMethod,
+      paymentMethod: effectivePayment,
       voiceOrListNote: voiceOrListNote,
       slipPhotoPath: slipPhotoPath,
       logs: [
         OrderStatusLog(
           status: OrderStatus.placed,
           note:
-              'Order sent to ${shop.name} (${deliverySlot.label} · ${paymentMethod.label}).',
+              'Order sent to ${shop.name} (${deliverySlot.label} · Cash on Delivery).',
           timestamp: now,
         ),
       ],
     );
     _orderSeq++;
     orders.insert(0, order);
-    if (paymentMethod == PaymentMethod.khata) {
-      khataEntries.insert(
-        0,
-        KhataEntry(
-          id: generateUuidV4(),
-          dateLabel: 'Today',
-          description: 'Order #${order.orderCode} · ${shop.name}',
-          amount: order.adjustedTotal,
-        ),
-      );
-    }
     pushNotification(
       title: 'New order #${order.orderCode} arrived',
-      body: '$customerName · ${deliverySlot.label} · ${paymentMethod.label}',
+      body: '$customerName · ${deliverySlot.label} · Cash on Delivery',
     );
     playIncomingOrderAlertSound(enabled: incomingAlertSoundEnabled);
     clearCart(shopId: shop.id);
@@ -1510,7 +1535,11 @@ class PurchoonyRepository extends ChangeNotifier {
     required bool sendMissingAlert,
   }) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null ||
+        order.status == OrderStatus.cancelled ||
+        order.status == OrderStatus.closed) {
+      return;
+    }
     final now = DateTime.now();
 
     if (sendMissingAlert && order.missingCount > 0) {
@@ -1524,6 +1553,9 @@ class PurchoonyRepository extends ChangeNotifier {
         ),
       );
     } else {
+      // Do not allow an order awaiting customer approval to proceed directly to packing from review
+      if (order.status == OrderStatus.missingItemAlert) return;
+
       for (final item in order.items) {
         if (item.availability == ItemAvailability.pending) {
           item.availability = ItemAvailability.available;
@@ -1552,7 +1584,11 @@ class PurchoonyRepository extends ChangeNotifier {
     double? substitutePrice,
   }) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null ||
+        order.status == OrderStatus.cancelled ||
+        order.status == OrderStatus.closed) {
+      return;
+    }
     final item = order.items.firstWhere((i) => i.id == orderItemId);
     item.availability = ItemAvailability.missing;
     item.missingStage = MissingStage.packing;
@@ -1585,7 +1621,11 @@ class PurchoonyRepository extends ChangeNotifier {
     required bool acceptSubstitutes,
   }) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null ||
+        order.status == OrderStatus.cancelled ||
+        order.status == OrderStatus.closed) {
+      return;
+    }
 
     for (final item in order.items) {
       if (item.availability == ItemAvailability.missing) {
@@ -1649,7 +1689,7 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void markOutForDelivery(String orderId) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null || order.status != OrderStatus.packing) return;
     order.status = OrderStatus.outForDelivery;
     order.logs.add(
       OrderStatusLog(
@@ -1668,7 +1708,7 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void markDelivered(String orderId) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null || order.status != OrderStatus.outForDelivery) return;
     final now = DateTime.now();
     order.status = OrderStatus.delivered;
     order.deliveredAt = now;
@@ -1689,7 +1729,11 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void customerCloseOrder(String orderId, {int? rating}) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null ||
+        order.status == OrderStatus.closed ||
+        order.status == OrderStatus.cancelled) {
+      return;
+    }
     final now = DateTime.now();
     order.status = OrderStatus.closed;
     order.deliveryRating = rating;

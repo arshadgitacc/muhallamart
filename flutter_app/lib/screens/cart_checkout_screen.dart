@@ -28,7 +28,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   final TextEditingController _noteController = TextEditingController();
   final TextEditingController _listNoteController = TextEditingController();
   DeliverySlot _selectedSlot = DeliverySlot.deliverNow;
-  PaymentMethod _paymentMethod = PaymentMethod.cod;
 
   @override
   void initState() {
@@ -231,23 +230,25 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                 children: [
                   const Text('Payment Method', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children: PaymentMethod.values.map((method) {
-                      return ChoiceChip(
-                        label: Text(method.label),
-                        selected: _paymentMethod == method,
-                        selectedColor: PurchoonyColors.brandGreenSoft,
-                        onSelected: (_) => setState(() => _paymentMethod = method),
-                      );
-                    }).toList(),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: PurchoonyColors.brandGreenSoft,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          'Cash on Delivery (COD)',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: PurchoonyColors.brandGreen),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    _paymentMethod == PaymentMethod.cod
-                        ? 'Pay cash when delivered to your door. No UPI or card needed.'
-                        : 'Added to your monthly Khata tab (Current balance: ${formatRupees(widget.repo.khataBalance)}).',
-                    style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                  const Text(
+                    'Pay cash when delivered to your door. No online payment gateway or credit tab required.',
+                    style: TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
                   ),
                 ],
               ),
@@ -295,31 +296,34 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
               onPressed: !meetsMin
                   ? null
                   : () async {
-                      final address =
-                          '${_houseController.text.trim()}, ${_landmarkController.text.trim()}';
-                      final order = widget.repo.placeOrder(
-                        shop: widget.shop,
-                        deliveryAddress: address,
-                        deliveryNote: _noteController.text.trim(),
-                        deliverySlot: _selectedSlot,
-                        paymentMethod: _paymentMethod,
-                        voiceOrListNote: _listNoteController.text.trim(),
-                      );
-                      await playOrderConfirmationSound(
-                        enabled: widget.repo.orderMelodyEnabled,
-                      );
-                      if (!context.mounted) return;
-                      Navigator.of(context).pushReplacement(
-                        MaterialPageRoute(
-                          builder: (_) => OrderPlacedScreen(repo: widget.repo, order: order),
-                        ),
-                      );
+                      try {
+                        final address =
+                            '${_houseController.text.trim()}, ${_landmarkController.text.trim()}';
+                        final order = widget.repo.placeOrder(
+                          shop: widget.shop,
+                          deliveryAddress: address,
+                          deliveryNote: _noteController.text.trim(),
+                          deliverySlot: _selectedSlot,
+                          paymentMethod: PaymentMethod.cod,
+                          voiceOrListNote: _listNoteController.text.trim(),
+                        );
+                        await playOrderConfirmationSound(
+                          enabled: widget.repo.orderMelodyEnabled,
+                        );
+                        if (!context.mounted) return;
+                        Navigator.of(context).pushReplacement(
+                          MaterialPageRoute(
+                            builder: (_) => OrderPlacedScreen(repo: widget.repo, order: order),
+                          ),
+                        );
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Failed to place order: $e')),
+                        );
+                      }
                     },
-              child: Text(
-                _paymentMethod == PaymentMethod.khata
-                    ? 'Add to Khata · ${formatRupees(total)}'
-                    : 'Place COD Order · ${formatRupees(total)}',
-              ),
+              child: Text('Place COD Order · ${formatRupees(total)}'),
             ),
           ),
         ),

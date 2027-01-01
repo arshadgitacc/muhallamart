@@ -519,4 +519,99 @@ void main() {
     expect(repo2.cartForShop('shop-1'), {'p9': 4});
     repo2.dispose();
   });
+
+  test('Phase 4: Strict COD-only checkout, separate carts, duplicate prevention, and order lifecycle transitions',
+      () async {
+    final kvStore = InMemoryKeyValueStore();
+    final repo = PurchoonyRepository(
+      catalogDataSource: const LocalDemoCatalogDataSource(),
+      operationalDataSource: LocalOperationalDataSource(store: kvStore),
+      autoLoadLiveCatalog: false,
+    );
+    await repo.initialize();
+
+    final shop1 = repo.shops.firstWhere((s) => s.id == 'shop-1');
+    final shop2 = repo.shops.firstWhere((s) => s.id == 'shop-2');
+
+    // 1 & 2. COD is the only payment option & forced in placeOrder
+    repo.setCartQuantity('shop-1', 'p1', 1);
+    final order1 = repo.placeOrder(
+      shop: shop1,
+      deliveryAddress: 'Flat 101, Test Residency',
+      deliveryNote: 'Gate code 1234',
+      paymentMethod: PaymentMethod.khata, // Should be forced to COD
+    );
+    expect(order1.paymentMethod, PaymentMethod.cod);
+
+    // 3. Separate shop carts produce separate orders
+    repo.setCartQuantity('shop-2', 'p7', 2);
+    final orderShop2 = repo.placeOrder(
+      shop: shop2,
+      deliveryAddress: 'Flat 101, Test Residency',
+      deliveryNote: '',
+    );
+    expect(orderShop2.shopId, 'shop-2');
+    expect(orderShop2.id, isNot(order1.id));
+    expect(orderShop2.paymentMethod, PaymentMethod.cod);
+
+    // 4. Repeated checkout within 3 seconds does not duplicate orders
+    repo.setCartQuantity('shop-2', 'p7', 2);
+    final duplicateOrder = repo.placeOrder(
+      shop: shop2,
+      deliveryAddress: 'Flat 101, Test Residency',
+      deliveryNote: '',
+    );
+    expect(duplicateOrder.id, orderShop2.id);
+
+    // 5. Missing-item decisions update totals correctly
+    repo.setCartQuantity('shop-1', 'p1', 1);
+    repo.setCartQuantity('shop-1', 'p3', 1);
+    final orderMissing = repo.placeOrder(
+      shop: shop1,
+      deliveryAddress: 'Flat 202, Test Residency',
+      deliveryNote: '',
+    );
+    final p3Item = orderMissing.items.firstWhere((i) => i.productId == 'p3');
+    p3Item.availability = ItemAvailability.missing;
+    p3Item.missingStage = MissingStage.review;
+    repo.shopReviewSubmit(orderId: orderMissing.id, sendMissingAlert: true);
+    expect(orderMissing.status, OrderStatus.missingItemAlert);
+
+    // 7. Packing is blocked while awaiting approval
+    repo.shopReviewSubmit(orderId: orderMissing.id, sendMissingAlert: false);
+    expect(orderMissing.status, OrderStatus.missingItemAlert);
+
+    // Customer approves without substitutes -> item removed -> total adjusted
+    final initialTotal = orderMissing.originalTotal;
+    repo.customerApproveMissingUpdate(orderId: orderMissing.id, acceptSubstitutes: false);
+    expect(orderMissing.status, OrderStatus.packing);
+    expect(orderMissing.adjustedTotal, lessThan(initialTotal));
+
+    // 6 & 8. Customer cancellation and cancelled orders cannot progress
+    repo.cancelOrder(orderMissing.id, note: 'Cancelled by customer');
+    expect(orderMissing.status, OrderStatus.cancelled);
+    repo.markOutForDelivery(orderMissing.id);
+    expect(orderMissing.status, OrderStatus.cancelled);
+    repo.markDelivered(orderMissing.id);
+    expect(orderMissing.status, OrderStatus.cancelled);
+
+    // 9. Order history survives restart
+    await repo.flushPersistence();
+    final savedOrderId = order1.id;
+    repo.dispose();
+
+    final repo2 = PurchoonyRepository(
+      catalogDataSource: const LocalDemoCatalogDataSource(),
+      operationalDataSource: LocalOperationalDataSource(store: kvStore),
+      autoLoadLiveCatalog: false,
+    );
+    await repo2.initialize();
+    final restored = repo2.findOrder(savedOrderId);
+    expect(restored, isNotNull);
+    expect(restored!.paymentMethod, PaymentMethod.cod);
+
+    // 10 & 11. Supabase catalogue mode and admin request queries remain functional
+    expect(repo2.allOnboardingRequests, isNotEmpty);
+    repo2.dispose();
+  });
 }

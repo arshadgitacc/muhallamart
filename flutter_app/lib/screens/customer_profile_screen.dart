@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
-import '../widgets/common_widgets.dart';
 
 /// Screen 10 — Customer Profile & Saved Addresses
 class CustomerProfileScreen extends StatelessWidget {
@@ -48,34 +47,6 @@ class CustomerProfileScreen extends StatelessWidget {
               Navigator.pop(ctx);
             },
             child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _showSettleKhataDialog(BuildContext context) async {
-    final amountCtrl = TextEditingController(text: '500');
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Record Khata Payment'),
-        content: TextField(
-          controller: amountCtrl,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Cash Paid (₹)'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () {
-              final amt = double.tryParse(amountCtrl.text.trim());
-              if (amt != null && amt > 0) {
-                repo.settleKhataPayment(amt);
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('Record Payment'),
           ),
         ],
       ),
@@ -167,58 +138,6 @@ class CustomerProfileScreen extends StatelessWidget {
                 onPressed: () => _showAddAddressDialog(context),
                 icon: const Icon(Icons.add),
                 label: const Text('Add New Address'),
-              ),
-              const SizedBox(height: 22),
-              const Text('Monthly Khata (Credit Tab)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 10),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Balance Due', style: TextStyle(color: PurchoonyColors.inkMuted)),
-                          Text(
-                            formatRupees(repo.khataBalance),
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                          ),
-                        ],
-                      ),
-                      const Divider(height: 18),
-                      ...repo.khataEntries.take(3).map((e) => Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    '${e.dateLabel} · ${e.description}',
-                                    style: const TextStyle(fontSize: 12.5),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                Text(
-                                  e.amount < 0 ? '−${formatRupees(e.amount.abs())}' : '+${formatRupees(e.amount)}',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: e.amount < 0 ? PurchoonyColors.brandGreen : PurchoonyColors.ink,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )),
-                      const SizedBox(height: 10),
-                      OutlinedButton(
-                        onPressed: () => _showSettleKhataDialog(context),
-                        child: const Text('Record Cash Settlement'),
-                      ),
-                    ],
-                  ),
-                ),
               ),
               const SizedBox(height: 22),
               const Text('Preferences', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
