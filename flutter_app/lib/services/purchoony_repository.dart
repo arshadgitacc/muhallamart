@@ -339,6 +339,16 @@ class PurchoonyRepository extends ChangeNotifier {
       ..clear()
       ..addAll(snapshot.acknowledgedShopOrderIds);
 
+    final maxExistingOrderSeq = orders.fold<int>(0, (maxSeq, o) {
+      final match = RegExp(r'^PC-(\d+)$').firstMatch(o.orderCode.trim());
+      if (match == null) return maxSeq;
+      final parsed = int.tryParse(match.group(1)!) ?? 0;
+      return parsed > maxSeq ? parsed : maxSeq;
+    });
+    if (_orderSeq <= maxExistingOrderSeq) {
+      _orderSeq = maxExistingOrderSeq + 1;
+    }
+
     if (shopIds.contains(snapshot.activeShopId)) {
       activeShopId = snapshot.activeShopId;
     } else if (shops.isNotEmpty) {
@@ -367,12 +377,29 @@ class PurchoonyRepository extends ChangeNotifier {
         .then((_) => _operationalDataSource.saveOperationalState(snapshot));
   }
 
+  /// Returns true when local operational state holds user-created records that
+  /// a blind CSV import could accidentally overwrite.
+  bool get hasOperationalData =>
+      orders.isNotEmpty ||
+      shops.isNotEmpty ||
+      addresses.isNotEmpty ||
+      cartsByShop.isNotEmpty;
+
   Map<String, String> exportOperationalCsvBundle() =>
       _operationalDataSource.exportCsvBundle(buildOperationalSnapshot());
 
   Future<CsvImportResult> importOperationalCsvBundle(
-    Map<String, String> csvTables,
-  ) async {
+    Map<String, String> csvTables, {
+    bool allowOverwrite = true,
+  }) async {
+    if (!allowOverwrite && hasOperationalData) {
+      return const CsvImportResult(
+        success: false,
+        errors: [
+          'Existing operational data is present. Export a backup and pass allowOverwrite: true to replace it.',
+        ],
+      );
+    }
     final result = _operationalDataSource.importCsvBundle(
       csvTables,
       baseDefaults: buildOperationalSnapshot(),
@@ -990,13 +1017,20 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   void setCartQuantity(String shopId, String productId, int quantity) {
-    final shopCart = cartsByShop.putIfAbsent(shopId, () => {});
     if (quantity <= 0) {
+      final shopCart = cartsByShop[shopId];
+      if (shopCart == null) return;
       shopCart.remove(productId);
       if (shopCart.isEmpty) cartsByShop.remove(shopId);
-    } else {
-      shopCart[productId] = quantity;
+      _schedulePersist();
+      notifyListeners();
+      return;
     }
+    if (!shops.any((s) => s.id == shopId)) return;
+    final inv = inventoryForShop(shopId);
+    if (!inv.any((i) => i.product.id == productId)) return;
+    final shopCart = cartsByShop.putIfAbsent(shopId, () => {});
+    shopCart[productId] = quantity;
     _schedulePersist();
     notifyListeners();
   }
@@ -1115,6 +1149,20 @@ class PurchoonyRepository extends ChangeNotifier {
   KiranaShop? simulateAdminApprovalForDemo() {
     final req = currentOnboardingRequest;
     if (req == null || currentAccount == null) return null;
+    if (req.status == ShopOnboardingStatus.approved && ownedShopId != null) {
+      final existing = shops.where((s) => s.id == ownedShopId);
+      if (existing.isNotEmpty) return existing.first;
+    }
+    final normalizedEmail = currentAccount!.email.toLowerCase();
+    final record = _localUsers[normalizedEmail];
+    if (record?.ownedShopId != null) {
+      final existing = shops.where((s) => s.id == record!.ownedShopId);
+      if (existing.isNotEmpty) {
+        ownedShopId = existing.first.id;
+        req.status = ShopOnboardingStatus.approved;
+        return existing.first;
+      }
+    }
     final shop = registerShop(
       name: req.shopName,
       ownerName: req.ownerName,
@@ -1132,7 +1180,6 @@ class PurchoonyRepository extends ChangeNotifier {
     req.reviewedAt = DateTime.now();
     req.adminNotes = 'Approved in background review.';
     ownedShopId = shop.id;
-    final record = _localUsers[currentAccount!.email];
     if (record != null) {
       record.ownedShopId = shop.id;
     }
@@ -1157,6 +1204,24 @@ class PurchoonyRepository extends ChangeNotifier {
       }
     }
     if (targetReq == null) return;
+    if (targetReq.status == ShopOnboardingStatus.approved) return;
+
+    LocalUserRecord? ownerRecord;
+    for (final record in _localUsers.values) {
+      if (record.account.id == targetReq.ownerId) {
+        ownerRecord = record;
+        break;
+      }
+    }
+    if (ownerRecord?.ownedShopId != null &&
+        shops.any((s) => s.id == ownerRecord!.ownedShopId)) {
+      targetReq.status = ShopOnboardingStatus.approved;
+      targetReq.reviewedAt ??= DateTime.now();
+      targetReq.adminNotes ??= adminNotes ?? 'Approved via Local Admin Panel.';
+      _schedulePersist();
+      notifyListeners();
+      return;
+    }
 
     final shop = registerShop(
       name: targetReq.shopName,
@@ -1176,11 +1241,9 @@ class PurchoonyRepository extends ChangeNotifier {
     targetReq.reviewedAt = DateTime.now();
     targetReq.adminNotes = adminNotes ?? 'Approved via Local Admin Panel.';
 
-    _localUsers.forEach((email, record) {
-      if (record.account.id == targetReq!.ownerId) {
-        record.ownedShopId = shop.id;
-      }
-    });
+    if (ownerRecord != null) {
+      ownerRecord.ownedShopId = shop.id;
+    }
 
     pushNotification(
       title: '${shop.name} approved & now live',
@@ -1199,6 +1262,7 @@ class PurchoonyRepository extends ChangeNotifier {
       }
     }
     if (targetReq == null) return;
+    if (targetReq.status == ShopOnboardingStatus.approved) return;
 
     targetReq.status = ShopOnboardingStatus.rejected;
     targetReq.reviewedAt = DateTime.now();
@@ -1420,7 +1484,7 @@ class PurchoonyRepository extends ChangeNotifier {
     final idx = list.indexWhere((i) => i.product.id == productId);
     if (idx == -1) return;
     if (isStocked != null) list[idx].isStocked = isStocked;
-    if (price != null && price > 0) list[idx].price = price;
+    if (price != null && price.isFinite && price > 0) list[idx].price = price;
     _schedulePersist();
     notifyListeners();
   }
@@ -1437,15 +1501,17 @@ class PurchoonyRepository extends ChangeNotifier {
     // Enforce strict Cash on Delivery (COD) only
     final effectivePayment = PaymentMethod.cod;
 
-    if (!shops.any((s) => s.id == shop.id)) {
+    final shopMatches = shops.where((s) => s.id == shop.id);
+    if (shopMatches.isEmpty) {
       throw ArgumentError('Shop does not exist.');
     }
-    if (!shop.isOpen) {
+    final canonicalShop = shopMatches.first;
+    if (!canonicalShop.isOpen) {
       throw StateError('Shop is currently closed and not accepting orders.');
     }
 
-    final inv = inventoryForShop(shop.id);
-    final shopCart = cartForShop(shop.id);
+    final inv = inventoryForShop(canonicalShop.id);
+    final shopCart = cartForShop(canonicalShop.id);
     if (shopCart.isEmpty && voiceOrListNote.trim().isEmpty) {
       throw StateError('Cart is empty.');
     }
@@ -1453,7 +1519,9 @@ class PurchoonyRepository extends ChangeNotifier {
     final items = <OrderItem>[];
     shopCart.forEach((productId, qty) {
       if (qty <= 0) return;
-      final match = inv.where((i) => i.product.id == productId);
+      final match = inv.where(
+        (i) => i.shopId == canonicalShop.id && i.product.id == productId,
+      );
       if (match.isEmpty) {
         throw StateError('Product $productId does not belong to shop inventory.');
       }
@@ -1461,7 +1529,7 @@ class PurchoonyRepository extends ChangeNotifier {
       if (!invItem.isStocked) {
         throw StateError('Product ${invItem.product.name} is out of stock.');
       }
-      if (invItem.price <= 0) {
+      if (!invItem.price.isFinite || invItem.price <= 0) {
         throw StateError('Invalid product price for ${invItem.product.name}.');
       }
 
@@ -1480,13 +1548,24 @@ class PurchoonyRepository extends ChangeNotifier {
       );
     });
 
-    // Prevent duplicate order creation on rapid retries within 3 seconds
+    // Prevent duplicate order creation on rapid identical retries within 3 seconds
     final now = DateTime.now();
+    String itemSignature(List<OrderItem> list) {
+      final parts = list.map((i) => '${i.productId}:${i.quantity}').toList()
+        ..sort();
+      return parts.join('|');
+    }
+
+    final currentSig = itemSignature(items);
+    final normalizedAddress = deliveryAddress.trim();
+    final normalizedListNote = voiceOrListNote.trim();
     if (orders.isNotEmpty) {
       final lastOrder = orders.first;
-      if (lastOrder.shopId == shop.id &&
+      if (lastOrder.shopId == canonicalShop.id &&
           now.difference(lastOrder.placedAt).inSeconds < 3 &&
-          lastOrder.items.length == items.length) {
+          lastOrder.deliveryAddress.trim() == normalizedAddress &&
+          lastOrder.voiceOrListNote.trim() == normalizedListNote &&
+          itemSignature(lastOrder.items) == currentSig) {
         return lastOrder;
       }
     }
@@ -1494,9 +1573,9 @@ class PurchoonyRepository extends ChangeNotifier {
     final order = PurchoonyOrder(
       id: generateUuidV4(),
       orderCode: 'PC-$_orderSeq',
-      shopId: shop.id,
-      shopName: shop.name,
-      shopPhone: shop.phone,
+      shopId: canonicalShop.id,
+      shopName: canonicalShop.name,
+      shopPhone: canonicalShop.phone,
       customerName: customerName,
       customerPhone: customerPhone,
       deliveryAddress: deliveryAddress,
@@ -1512,7 +1591,7 @@ class PurchoonyRepository extends ChangeNotifier {
         OrderStatusLog(
           status: OrderStatus.placed,
           note:
-              'Order sent to ${shop.name} (${deliverySlot.label} · Cash on Delivery).',
+              'Order sent to ${canonicalShop.name} (${deliverySlot.label} · Cash on Delivery).',
           timestamp: now,
         ),
       ],
@@ -1524,7 +1603,7 @@ class PurchoonyRepository extends ChangeNotifier {
       body: '$customerName · ${deliverySlot.label} · Cash on Delivery',
     );
     playIncomingOrderAlertSound(enabled: incomingAlertSoundEnabled);
-    clearCart(shopId: shop.id);
+    clearCart(shopId: canonicalShop.id);
     _schedulePersist();
     notifyListeners();
     return order;
@@ -1536,8 +1615,9 @@ class PurchoonyRepository extends ChangeNotifier {
   }) {
     final order = _findOrder(orderId);
     if (order == null ||
-        order.status == OrderStatus.cancelled ||
-        order.status == OrderStatus.closed) {
+        (order.status != OrderStatus.placed &&
+            order.status != OrderStatus.reviewing &&
+            order.status != OrderStatus.missingItemAlert)) {
       return;
     }
     final now = DateTime.now();
@@ -1585,15 +1665,22 @@ class PurchoonyRepository extends ChangeNotifier {
   }) {
     final order = _findOrder(orderId);
     if (order == null ||
-        order.status == OrderStatus.cancelled ||
-        order.status == OrderStatus.closed) {
+        (order.status != OrderStatus.placed &&
+            order.status != OrderStatus.reviewing &&
+            order.status != OrderStatus.packing)) {
       return;
     }
-    final item = order.items.firstWhere((i) => i.id == orderItemId);
+    final itemMatches = order.items.where((i) => i.id == orderItemId);
+    if (itemMatches.isEmpty) return;
+    final item = itemMatches.first;
     item.availability = ItemAvailability.missing;
     item.missingStage = MissingStage.packing;
     item.substituteName = substituteName;
-    item.substitutePrice = substitutePrice;
+    item.substitutePrice = (substitutePrice != null &&
+            substitutePrice.isFinite &&
+            substitutePrice >= 0)
+        ? substitutePrice
+        : null;
     item.customerChoice = CustomerMissingChoice.pending;
 
     if (markOutOfStockInShop) {
@@ -1621,9 +1708,7 @@ class PurchoonyRepository extends ChangeNotifier {
     required bool acceptSubstitutes,
   }) {
     final order = _findOrder(orderId);
-    if (order == null ||
-        order.status == OrderStatus.cancelled ||
-        order.status == OrderStatus.closed) {
+    if (order == null || order.status != OrderStatus.missingItemAlert) {
       return;
     }
 
@@ -1655,7 +1740,8 @@ class PurchoonyRepository extends ChangeNotifier {
     final order = _findOrder(orderId);
     if (order == null ||
         order.status == OrderStatus.cancelled ||
-        order.status == OrderStatus.closed) {
+        order.status == OrderStatus.closed ||
+        order.status == OrderStatus.delivered) {
       return;
     }
     final now = DateTime.now();
@@ -1729,14 +1815,14 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void customerCloseOrder(String orderId, {int? rating}) {
     final order = _findOrder(orderId);
-    if (order == null ||
-        order.status == OrderStatus.closed ||
-        order.status == OrderStatus.cancelled) {
+    if (order == null || order.status != OrderStatus.delivered) {
       return;
     }
+    final safeRating =
+        (rating != null && rating >= 1 && rating <= 5) ? rating : null;
     final now = DateTime.now();
     order.status = OrderStatus.closed;
-    order.deliveryRating = rating;
+    order.deliveryRating = safeRating;
     order.closedAt = now;
     order.logs.add(
       OrderStatusLog(
@@ -1755,6 +1841,7 @@ class PurchoonyRepository extends ChangeNotifier {
     required IssueReason reason,
     required String note,
   }) {
+    if (_findOrder(orderId) == null) return;
     issues.insert(
       0,
       OrderIssue(
@@ -1911,7 +1998,13 @@ class PurchoonyRepository extends ChangeNotifier {
     required double finalWeightKg,
   }) {
     final order = _findOrder(orderId);
-    if (order == null || finalWeightKg <= 0) return;
+    if (order == null ||
+        order.status == OrderStatus.cancelled ||
+        order.status == OrderStatus.closed ||
+        !finalWeightKg.isFinite ||
+        finalWeightKg <= 0) {
+      return;
+    }
     final match = order.items.where((i) => i.id == orderItemId);
     if (match.isEmpty) return;
     match.first.finalWeightKg = finalWeightKg;
@@ -1921,7 +2014,11 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void assignDeliveryHelper(String orderId, String helper) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null ||
+        order.status == OrderStatus.cancelled ||
+        order.status == OrderStatus.closed) {
+      return;
+    }
     order.assignedHelper = helper;
     _schedulePersist();
     notifyListeners();
@@ -1929,7 +2026,7 @@ class PurchoonyRepository extends ChangeNotifier {
 
   void markHelperCashSettled(String orderId) {
     final order = _findOrder(orderId);
-    if (order == null) return;
+    if (order == null || order.status == OrderStatus.cancelled) return;
     order.cashCollected = true;
     _schedulePersist();
     notifyListeners();
@@ -1955,6 +2052,7 @@ class PurchoonyRepository extends ChangeNotifier {
     required bool isPercent,
     required double amount,
   }) {
+    if (!amount.isFinite) return 0;
     final inv = inventoryForShop(shopId);
     int updated = 0;
     for (final item in inv) {
@@ -1963,6 +2061,7 @@ class PurchoonyRepository extends ChangeNotifier {
           : item.product.brand == filterValue;
       if (!matches) continue;
       final next = isPercent ? item.price * (1 + amount / 100.0) : item.price + amount;
+      if (!next.isFinite) continue;
       item.price = next < 1 ? 1 : next.roundToDouble();
       updated++;
     }

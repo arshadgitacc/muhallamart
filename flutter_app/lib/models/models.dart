@@ -876,20 +876,30 @@ class OrderItem {
   CustomerMissingChoice customerChoice;
 
   double get lineTotal {
+    if (quantity <= 0) return 0;
     if (availability == ItemAvailability.missing) {
       if (customerChoice == CustomerMissingChoice.acceptedSubstitute &&
-          substitutePrice != null) {
+          substitutePrice != null &&
+          substitutePrice!.isFinite &&
+          substitutePrice! >= 0) {
         return substitutePrice! * quantity;
       }
       return 0;
     }
-    if (isLooseWeight && finalWeightKg != null && finalWeightKg! > 0) {
+    if (!unitPrice.isFinite || unitPrice < 0) return 0;
+    if (isLooseWeight &&
+        finalWeightKg != null &&
+        finalWeightKg!.isFinite &&
+        finalWeightKg! > 0) {
       return (unitPrice * finalWeightKg!).roundToDouble();
     }
     return unitPrice * quantity;
   }
 
-  double get originalLineTotal => unitPrice * quantity;
+  double get originalLineTotal {
+    if (quantity <= 0 || !unitPrice.isFinite || unitPrice < 0) return 0;
+    return unitPrice * quantity;
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,

@@ -20,6 +20,16 @@ String generateUuidV4() {
       '${hex.substring(20, 32)}';
 }
 
+final RegExp _uuidPattern = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
+/// Returns true when [value] matches canonical PostgreSQL/RFC-4122 UUID syntax.
+bool isUuidFormat(String? value) {
+  if (value == null) return false;
+  return _uuidPattern.hasMatch(value.trim());
+}
+
 /// Local credential + profile record supporting both customer and shopkeeper roles.
 class LocalUserRecord {
   LocalUserRecord({
@@ -177,33 +187,62 @@ class OperationalSnapshot {
       throw const FormatException('Missing core operational collections');
     }
 
-    final users = rawUsers
-        .whereType<Map<String, dynamic>>()
-        .map(LocalUserRecord.fromJson)
-        .toList();
+    final users = <LocalUserRecord>[];
+    final seenUserIds = <String>{};
+    final seenUserEmails = <String>{};
+    for (final raw in rawUsers.whereType<Map<String, dynamic>>()) {
+      final user = LocalUserRecord.fromJson(raw);
+      final normalizedEmail = user.account.email.trim().toLowerCase();
+      if (user.account.id.trim().isEmpty || normalizedEmail.isEmpty) {
+        continue;
+      }
+      if (!seenUserIds.add(user.account.id) ||
+          !seenUserEmails.add(normalizedEmail)) {
+        continue;
+      }
+      users.add(user);
+    }
 
-    final onboarding = (json['onboarding_requests'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(ShopOnboardingRequest.fromJson)
-        .toList();
+    final onboardingByOwner = <String, ShopOnboardingRequest>{};
+    for (final raw
+        in (json['onboarding_requests'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final req = ShopOnboardingRequest.fromJson(raw);
+      if (req.id.trim().isEmpty || req.ownerId.trim().isEmpty) continue;
+      final existing = onboardingByOwner[req.ownerId];
+      if (existing == null ||
+          (req.reviewedAt ?? req.submittedAt)
+              .isAfter(existing.reviewedAt ?? existing.submittedAt)) {
+        onboardingByOwner[req.ownerId] = req;
+      }
+    }
+    final onboarding = onboardingByOwner.values.toList();
 
-    final shops = rawShops
-        .whereType<Map<String, dynamic>>()
-        .map(KiranaShop.fromJson)
-        .toList();
+    final shops = <KiranaShop>[];
+    final shopIds = <String>{};
+    for (final raw in rawShops.whereType<Map<String, dynamic>>()) {
+      final shop = KiranaShop.fromJson(raw);
+      if (shop.id.trim().isEmpty || !shopIds.add(shop.id)) continue;
+      shops.add(shop);
+    }
 
     final cachedProducts = <String, MasterProduct>{};
     final rawProducts = json['cached_products'];
     if (rawProducts is Map) {
       rawProducts.forEach((key, value) {
-        if (key is String && value is Map<String, dynamic>) {
-          cachedProducts[key] = MasterProduct.fromJson(value);
+        if (key is String &&
+            key.trim().isNotEmpty &&
+            value is Map<String, dynamic>) {
+          final parsed = MasterProduct.fromJson(value);
+          if (parsed.id.trim().isNotEmpty) {
+            cachedProducts[parsed.id] = parsed;
+          }
         }
       });
     }
 
-    final shopIds = shops.map((s) => s.id).toSet();
     final inventories = <String, List<ShopInventoryItem>>{};
+    final seenInventoryKeys = <String>{};
     for (final s in shops) {
       inventories[s.id] = [];
     }
@@ -218,12 +257,19 @@ class OperationalSnapshot {
         }
         final product = cachedProducts[productId];
         if (product == null) continue;
+        final compositeKey = '$shopId::$productId';
+        if (!seenInventoryKeys.add(compositeKey)) continue;
+        final rawPrice = (entry['price'] as num?)?.toDouble();
+        final safePrice = (rawPrice != null && rawPrice.isFinite && rawPrice > 0)
+            ? rawPrice
+            : (product.referencePrice.isFinite && product.referencePrice > 0
+                ? product.referencePrice
+                : 1.0);
         inventories.putIfAbsent(shopId, () => []).add(
               ShopInventoryItem(
                 shopId: shopId,
                 product: product,
-                price: (entry['price'] as num?)?.toDouble() ??
-                    product.referencePrice,
+                price: safePrice,
                 isStocked: entry['is_stocked'] as bool? ?? false,
                 isLowStock: entry['is_low_stock'] as bool? ?? false,
                 isLooseWeight: entry['is_loose_weight'] as bool? ?? false,
@@ -232,19 +278,30 @@ class OperationalSnapshot {
       }
     }
 
-    final addresses = (json['addresses'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(SavedAddress.fromJson)
-        .toList();
+    final addresses = <SavedAddress>[];
+    final seenAddressIds = <String>{};
+    for (final raw
+        in (json['addresses'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final addr = SavedAddress.fromJson(raw);
+      if (addr.id.trim().isEmpty || !seenAddressIds.add(addr.id)) continue;
+      addresses.add(addr);
+    }
 
     final cartsByShop = <String, Map<String, int>>{};
     final rawCarts = json['carts_by_shop'];
     if (rawCarts is Map) {
       rawCarts.forEach((shopId, itemsMap) {
         if (shopId is String && shopIds.contains(shopId) && itemsMap is Map) {
+          final invProductIds = (inventories[shopId] ?? const [])
+              .map((i) => i.product.id)
+              .toSet();
           final parsedItems = <String, int>{};
           itemsMap.forEach((productId, qty) {
-            if (productId is String && qty is num && qty.toInt() > 0) {
+            if (productId is String &&
+                invProductIds.contains(productId) &&
+                qty is num &&
+                qty.toInt() > 0) {
               parsedItems[productId] = qty.toInt();
             }
           });
@@ -255,34 +312,84 @@ class OperationalSnapshot {
       });
     }
 
-    final orders = (json['orders'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(PurchoonyOrder.fromJson)
-        .toList();
+    final orders = <PurchoonyOrder>[];
+    final seenOrderIds = <String>{};
+    final seenOrderCodes = <String>{};
+    for (final raw
+        in (json['orders'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final order = PurchoonyOrder.fromJson(raw);
+      if (order.id.trim().isEmpty || !shopIds.contains(order.shopId)) continue;
+      if (!seenOrderIds.add(order.id)) continue;
+      if (order.orderCode.trim().isNotEmpty &&
+          !seenOrderCodes.add(order.orderCode)) {
+        continue;
+      }
+      orders.add(order);
+    }
 
-    final issues = (json['issues'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(OrderIssue.fromJson)
-        .toList();
+    final issues = <OrderIssue>[];
+    final seenIssueIds = <String>{};
+    for (final raw
+        in (json['issues'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final issue = OrderIssue.fromJson(raw);
+      if (issue.id.trim().isEmpty ||
+          !seenOrderIds.contains(issue.orderId) ||
+          !seenIssueIds.add(issue.id)) {
+        continue;
+      }
+      issues.add(issue);
+    }
 
-    final savedBaskets = (json['saved_baskets'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(SavedBasket.fromJson)
-        .toList();
+    final savedBaskets = <SavedBasket>[];
+    final seenBasketIds = <String>{};
+    for (final raw
+        in (json['saved_baskets'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final basket = SavedBasket.fromJson(raw);
+      if (basket.id.trim().isEmpty || !seenBasketIds.add(basket.id)) continue;
+      final validItems = basket.items
+          .where((i) => i.productId.trim().isNotEmpty && i.quantity > 0)
+          .toList();
+      savedBaskets.add(
+        SavedBasket(id: basket.id, name: basket.name, items: validItems),
+      );
+    }
 
-    final khataEntries = (json['khata_entries'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(KhataEntry.fromJson)
-        .toList();
+    final khataEntries = <KhataEntry>[];
+    final seenKhataIds = <String>{};
+    for (final raw
+        in (json['khata_entries'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final entry = KhataEntry.fromJson(raw);
+      if (entry.id.trim().isEmpty ||
+          !entry.amount.isFinite ||
+          !seenKhataIds.add(entry.id)) {
+        continue;
+      }
+      khataEntries.add(entry);
+    }
 
-    final notifications = (json['notifications'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(AppNotification.fromJson)
-        .toList();
+    final notifications = <AppNotification>[];
+    final seenNotificationIds = <String>{};
+    for (final raw
+        in (json['notifications'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final n = AppNotification.fromJson(raw);
+      if (n.id.trim().isEmpty || !seenNotificationIds.add(n.id)) continue;
+      notifications.add(n);
+    }
 
-    final ackIds = (json['acknowledged_shop_order_ids'] as List? ?? const [])
-        .whereType<String>()
-        .toList();
+    final ackIds = <String>[];
+    final seenAckIds = <String>{};
+    for (final id
+        in (json['acknowledged_shop_order_ids'] as List? ?? const [])
+            .whereType<String>()) {
+      if (id.trim().isNotEmpty && seenAckIds.add(id)) {
+        ackIds.add(id);
+      }
+    }
 
     final rawLoc = json['user_location'];
     final location = rawLoc is Map<String, dynamic>
@@ -294,18 +401,21 @@ class OperationalSnapshot {
             source: LocationSource.manual,
           );
 
+    final parsedOrderSeq = (json['next_order_seq'] as num?)?.toInt() ?? 1043;
+    final parsedRadius = (json['max_radius_km'] as num?)?.toDouble() ?? 3.0;
+
     return OperationalSnapshot(
       schemaVersion: version,
       seededDemoInitialized:
           json['seeded_demo_initialized'] as bool? ?? true,
-      nextOrderSeq: (json['next_order_seq'] as num?)?.toInt() ?? 1043,
+      nextOrderSeq: parsedOrderSeq < 1 ? 1043 : parsedOrderSeq,
       activeShopId: json['active_shop_id'] as String? ??
           (shops.isNotEmpty ? shops.first.id : 'shop-1'),
       customerName: json['customer_name'] as String? ?? 'Ramesh Kumar',
       customerPhone: json['customer_phone'] as String? ?? '+919845012345',
       areaColony: json['area_colony'] as String? ?? 'Indiranagar, 4th Block',
       userLocation: location,
-      maxRadiusKm: (json['max_radius_km'] as num?)?.toDouble() ?? 3.0,
+      maxRadiusKm: (parsedRadius.isFinite && parsedRadius > 0) ? parsedRadius : 3.0,
       currentAccountEmail: json['current_account_email'] as String?,
       ownedShopId: json['owned_shop_id'] as String?,
       users: users,
@@ -453,7 +563,10 @@ class LocalOperationalDataSource implements OperationalDataSource {
     }
 
     // Preserve corrupted payload safely so user data is never silently wiped.
-    await _store.writeString(corruptedKey, primaryRaw);
+    final existingQuarantine = await _store.readString(corruptedKey);
+    if (existingQuarantine != primaryRaw) {
+      await _store.writeString(corruptedKey, primaryRaw);
+    }
 
     final backupRaw = await _store.readString(backupKey);
     final parsedBackup = _tryDecode(backupRaw);
@@ -839,8 +952,130 @@ class OperationalCsvCodec {
       basketItemRows,
     );
 
+    out['khata_entries.csv'] = _encodeTable(
+      ['id', 'date_label', 'description', 'amount'],
+      snapshot.khataEntries.map((k) => [
+            k.id,
+            k.dateLabel,
+            k.description,
+            '${k.amount}',
+          ]),
+    );
+
+    out['master_products.csv'] = _encodeTable(
+      [
+        'id',
+        'slug',
+        'sku',
+        'barcode_ean',
+        'category_id',
+        'brand_id',
+        'name',
+        'brand',
+        'category',
+        'weight_label',
+        'net_weight_value',
+        'net_weight_unit',
+        'default_mrp',
+        'default_price',
+        'is_veg',
+        'tagline',
+        'description',
+        'ingredients',
+        'badge',
+        'image_url',
+        'search_tags_json',
+        'is_active',
+        'is_live_catalog_item',
+      ],
+      snapshot.cachedProducts.values.map((p) => [
+            p.id,
+            p.slug ?? '',
+            p.sku ?? '',
+            p.barcode ?? '',
+            p.categoryId ?? '',
+            p.brandId ?? '',
+            p.name,
+            p.brand,
+            p.category,
+            p.packSize,
+            p.netWeightValue == null ? '' : '${p.netWeightValue}',
+            p.netWeightUnit ?? '',
+            '${p.mrp}',
+            '${p.referencePrice}',
+            '${p.isVeg}',
+            p.tagline ?? '',
+            p.contents,
+            p.ingredients ?? '',
+            p.badge ?? '',
+            p.imageUrl ?? '',
+            jsonEncode(p.searchTags),
+            '${p.isActive}',
+            '${p.isLiveCatalogItem}',
+          ]),
+    );
+
+    out['metadata.csv'] = _encodeTable(
+      [
+        'schema_version',
+        'seeded_demo_initialized',
+        'next_order_seq',
+        'active_shop_id',
+        'customer_name',
+        'customer_phone',
+        'area_colony',
+        'user_location_json',
+        'max_radius_km',
+        'current_account_email',
+        'owned_shop_id',
+        'acknowledged_shop_order_ids_json',
+        'incoming_alert_sound_enabled',
+        'order_melody_enabled',
+        'push_notifications_enabled',
+      ],
+      [
+        [
+          '${snapshot.schemaVersion}',
+          '${snapshot.seededDemoInitialized}',
+          '${snapshot.nextOrderSeq}',
+          snapshot.activeShopId,
+          snapshot.customerName,
+          snapshot.customerPhone,
+          snapshot.areaColony,
+          jsonEncode(snapshot.userLocation.toJson()),
+          '${snapshot.maxRadiusKm}',
+          snapshot.currentAccountEmail ?? '',
+          snapshot.ownedShopId ?? '',
+          jsonEncode(snapshot.acknowledgedShopOrderIds),
+          '${snapshot.incomingAlertSoundEnabled}',
+          '${snapshot.orderMelodyEnabled}',
+          '${snapshot.pushNotificationsEnabled}',
+        ],
+      ],
+    );
+
     return out;
   }
+
+  static const Set<String> _validOrderStatuses = {
+    'placed',
+    'reviewing',
+    'missing_item_alert',
+    'packing',
+    'out_for_delivery',
+    'delivered',
+    'closed',
+    'cancelled',
+  };
+
+  static const Set<String> _validOnboardingStatuses = {
+    'none',
+    'pending_approval',
+    'approved',
+    'rejected',
+  };
+
+  static const Set<String> _validPaymentMethods = {'cod', 'khata'};
 
   static CsvImportResult importBundle(
     Map<String, String> csvTables, {
@@ -859,6 +1094,8 @@ class OperationalCsvCodec {
       }
     }
 
+    final metadataRows = readRows('metadata.csv');
+    final masterProductRows = readRows('master_products.csv');
     final profileRows = readRows('profiles.csv');
     final onboardingRows = readRows('shop_onboarding_requests.csv');
     final shopRows = readRows('shops.csv');
@@ -872,21 +1109,87 @@ class OperationalCsvCodec {
     final notificationRows = readRows('notifications.csv');
     final basketRows = readRows('saved_baskets.csv');
     final basketItemRows = readRows('saved_basket_items.csv');
+    final khataRows = readRows('khata_entries.csv');
 
     if (errors.isNotEmpty) {
       return CsvImportResult(success: false, errors: errors);
     }
 
+    final cachedProducts = <String, MasterProduct>{
+      ...?baseDefaults?.cachedProducts,
+    };
+    final seenMasterProductIds = <String>{};
+    for (final row in masterProductRows) {
+      final id = (row['id'] ?? '').trim();
+      if (id.isEmpty) {
+        errors.add('master_products.csv: row missing id');
+        continue;
+      }
+      if (!seenMasterProductIds.add(id)) {
+        errors.add('master_products.csv: duplicate product id $id');
+        continue;
+      }
+      final mrp = double.tryParse(row['default_mrp'] ?? '');
+      if (mrp == null || !mrp.isFinite || mrp < 0) {
+        errors.add('master_products.csv: invalid default_mrp for $id');
+        continue;
+      }
+      final defaultPrice = double.tryParse(row['default_price'] ?? '') ?? mrp;
+      if (!defaultPrice.isFinite || defaultPrice < 0) {
+        errors.add('master_products.csv: invalid default_price for $id');
+        continue;
+      }
+      cachedProducts[id] = MasterProduct(
+        id: id,
+        slug: (row['slug'] ?? '').isEmpty ? null : row['slug'],
+        sku: (row['sku'] ?? '').isEmpty ? null : row['sku'],
+        barcode: (row['barcode_ean'] ?? '').isEmpty ? null : row['barcode_ean'],
+        categoryId:
+            (row['category_id'] ?? '').isEmpty ? null : row['category_id'],
+        brandId: (row['brand_id'] ?? '').isEmpty ? null : row['brand_id'],
+        name: row['name'] ?? 'Product',
+        brand: row['brand'] ?? '',
+        category: row['category'] ?? 'Groceries',
+        packSize: row['weight_label'] ?? '',
+        netWeightValue: double.tryParse(row['net_weight_value'] ?? ''),
+        netWeightUnit:
+            (row['net_weight_unit'] ?? '').isEmpty ? null : row['net_weight_unit'],
+        mrp: mrp,
+        defaultPrice: defaultPrice,
+        isVeg: (row['is_veg'] ?? 'true') == 'true',
+        tagline: (row['tagline'] ?? '').isEmpty ? null : row['tagline'],
+        contents: row['description'] ?? '',
+        ingredients:
+            (row['ingredients'] ?? '').isEmpty ? null : row['ingredients'],
+        badge: (row['badge'] ?? '').isEmpty ? null : row['badge'],
+        imageUrl: MasterProduct.sanitizeImageUrl(row['image_url']),
+        searchTags: _parseStringListJson(row['search_tags_json']),
+        isActive: (row['is_active'] ?? 'true') == 'true',
+        isLiveCatalogItem: row['is_live_catalog_item'] == 'true',
+      );
+    }
+
     final shops = <KiranaShop>[];
     final shopIds = <String>{};
     for (final row in shopRows) {
-      final id = row['id'] ?? '';
+      final id = (row['id'] ?? '').trim();
       if (id.isEmpty) {
         errors.add('shops.csv: row missing id');
         continue;
       }
       if (!shopIds.add(id)) {
         errors.add('shops.csv: duplicate shop id $id');
+        continue;
+      }
+      final minOrder = double.tryParse(row['min_order_amount'] ?? '') ?? 0;
+      if (!minOrder.isFinite || minOrder < 0) {
+        errors.add('shops.csv: invalid min_order_amount for $id');
+        continue;
+      }
+      final deliveryRadius =
+          double.tryParse(row['delivery_radius_km'] ?? '') ?? 2.0;
+      if (!deliveryRadius.isFinite || deliveryRadius <= 0) {
+        errors.add('shops.csv: invalid delivery_radius_km for $id');
         continue;
       }
       shops.add(
@@ -900,13 +1203,12 @@ class OperationalCsvCodec {
           walkDistanceLabel: row['walk_distance_label'] ?? '',
           openTime: row['open_time'] ?? '7:00 AM',
           closeTime: row['close_time'] ?? '10:00 PM',
-          minOrderAmount: double.tryParse(row['min_order_amount'] ?? '') ?? 0,
+          minOrderAmount: minOrder,
           categories: _parseStringListJson(row['categories_json']),
           latitude: double.tryParse(row['latitude'] ?? ''),
           longitude: double.tryParse(row['longitude'] ?? ''),
           isOpen: (row['is_open'] ?? 'true') == 'true',
-          deliveryRadiusKm:
-              double.tryParse(row['delivery_radius_km'] ?? '') ?? 2.0,
+          deliveryRadiusKm: deliveryRadius,
           etaMinutes: int.tryParse(row['eta_minutes'] ?? '') ?? 15,
           storefrontPhoto:
               row['storefront_photo'] ?? 'assets/products/oil.jpg',
@@ -915,16 +1217,32 @@ class OperationalCsvCodec {
     }
 
     final users = <LocalUserRecord>[];
+    final seenUserIds = <String>{};
+    final seenUserEmails = <String>{};
     for (final row in profileRows) {
-      final id = row['id'] ?? '';
-      final email = row['email'] ?? '';
-      if (id.isEmpty || email.isEmpty) {
+      final id = (row['id'] ?? '').trim();
+      final email = (row['email'] ?? '').trim();
+      final normalizedEmail = email.toLowerCase();
+      if (id.isEmpty || normalizedEmail.isEmpty) {
         errors.add('profiles.csv: missing id or email');
+        continue;
+      }
+      if (!seenUserIds.add(id)) {
+        errors.add('profiles.csv: duplicate profile id $id');
+        continue;
+      }
+      if (!seenUserEmails.add(normalizedEmail)) {
+        errors.add('profiles.csv: duplicate email $email');
         continue;
       }
       final owned = (row['owned_shop_id'] ?? '').trim();
       if (owned.isNotEmpty && !shopIds.contains(owned)) {
         errors.add('profiles.csv: unknown owned_shop_id $owned');
+        continue;
+      }
+      final roleRaw = (row['role'] ?? 'customer').trim();
+      if (roleRaw != 'customer' && roleRaw != 'shopkeeper') {
+        errors.add('profiles.csv: invalid role "$roleRaw" for $id');
         continue;
       }
       users.add(
@@ -935,7 +1253,7 @@ class OperationalCsvCodec {
             fullName: row['full_name'] ?? '',
             phone: row['phone'] ?? '',
             areaColony: row['area_colony'] ?? '',
-            role: row['role'] == 'shopkeeper'
+            role: roleRaw == 'shopkeeper'
                 ? UserRole.shopkeeper
                 : UserRole.customer,
             emailVerified: row['email_verified'] == 'true',
@@ -947,11 +1265,43 @@ class OperationalCsvCodec {
     }
 
     final onboarding = <ShopOnboardingRequest>[];
+    final seenOnboardingIds = <String>{};
+    final seenOnboardingOwners = <String>{};
     for (final row in onboardingRows) {
-      final id = row['id'] ?? '';
-      final ownerId = row['owner_id'] ?? '';
+      final id = (row['id'] ?? '').trim();
+      final ownerId = (row['owner_id'] ?? '').trim();
       if (id.isEmpty || ownerId.isEmpty) {
         errors.add('shop_onboarding_requests.csv: missing id or owner_id');
+        continue;
+      }
+      if (!seenOnboardingIds.add(id)) {
+        errors.add('shop_onboarding_requests.csv: duplicate id $id');
+        continue;
+      }
+      if (!seenOnboardingOwners.add(ownerId)) {
+        errors.add(
+          'shop_onboarding_requests.csv: duplicate request for owner_id $ownerId',
+        );
+        continue;
+      }
+      if (profileRows.isNotEmpty && !seenUserIds.contains(ownerId)) {
+        errors.add(
+          'shop_onboarding_requests.csv: unknown owner_id $ownerId',
+        );
+        continue;
+      }
+      final statusRaw = (row['status'] ?? 'pending_approval').trim();
+      if (!_validOnboardingStatuses.contains(statusRaw)) {
+        errors.add(
+          'shop_onboarding_requests.csv: invalid status "$statusRaw" for $id',
+        );
+        continue;
+      }
+      final minOrder = double.tryParse(row['min_order_amount'] ?? '') ?? 0;
+      if (!minOrder.isFinite || minOrder < 0) {
+        errors.add(
+          'shop_onboarding_requests.csv: invalid min_order_amount for $id',
+        );
         continue;
       }
       onboarding.add(
@@ -966,12 +1316,12 @@ class OperationalCsvCodec {
           areaColony: row['area_colony'] ?? '',
           openTime: row['open_time'] ?? '7:00 AM',
           closeTime: row['close_time'] ?? '10:00 PM',
-          minOrderAmount: double.tryParse(row['min_order_amount'] ?? '') ?? 0,
+          minOrderAmount: minOrder,
           categories: _parseStringListJson(row['categories_json']),
           latitude: double.tryParse(row['latitude'] ?? ''),
           longitude: double.tryParse(row['longitude'] ?? ''),
           businessNotes: row['business_notes'] ?? '',
-          status: ShopOnboardingStatusLabel.fromDb(row['status']),
+          status: ShopOnboardingStatusLabel.fromDb(statusRaw),
           adminNotes: (row['admin_notes'] ?? '').isEmpty
               ? null
               : row['admin_notes'],
@@ -984,24 +1334,29 @@ class OperationalCsvCodec {
       );
     }
 
-    final cachedProducts = <String, MasterProduct>{
-      ...?baseDefaults?.cachedProducts,
-    };
     final shopInventories = <String, List<ShopInventoryItem>>{};
+    final seenInventoryPairs = <String>{};
     for (final s in shops) {
       shopInventories[s.id] = [];
     }
     for (final row in invRows) {
-      final shopId = row['shop_id'] ?? '';
-      final productId = row['product_id'] ?? '';
+      final shopId = (row['shop_id'] ?? '').trim();
+      final productId = (row['product_id'] ?? '').trim();
       if (!shopIds.contains(shopId) || productId.isEmpty) {
         errors.add(
           'shop_inventory.csv: invalid shop_id ($shopId) or product_id ($productId)',
         );
         continue;
       }
+      final pairKey = '$shopId::$productId';
+      if (!seenInventoryPairs.add(pairKey)) {
+        errors.add(
+          'shop_inventory.csv: duplicate inventory row for $shopId/$productId',
+        );
+        continue;
+      }
       final price = double.tryParse(row['price'] ?? '');
-      if (price == null || price <= 0) {
+      if (price == null || !price.isFinite || price <= 0) {
         errors.add('shop_inventory.csv: invalid price for $shopId/$productId');
         continue;
       }
@@ -1033,10 +1388,15 @@ class OperationalCsvCodec {
     }
 
     final addresses = <SavedAddress>[];
+    final seenAddressIds = <String>{};
     for (final row in addressRows) {
-      final id = row['id'] ?? '';
+      final id = (row['id'] ?? '').trim();
       if (id.isEmpty) {
         errors.add('customer_addresses.csv: missing id');
+        continue;
+      }
+      if (!seenAddressIds.add(id)) {
+        errors.add('customer_addresses.csv: duplicate id $id');
         continue;
       }
       addresses.add(
@@ -1054,15 +1414,23 @@ class OperationalCsvCodec {
     }
 
     final cartsByShop = <String, Map<String, int>>{};
+    final seenCartPairs = <String>{};
     for (final row in cartRows) {
-      final shopId = row['shop_id'] ?? '';
-      final productId = row['product_id'] ?? '';
+      final shopId = (row['shop_id'] ?? '').trim();
+      final productId = (row['product_id'] ?? '').trim();
       final qty = int.tryParse(row['quantity'] ?? '');
       if (!shopIds.contains(shopId) ||
           productId.isEmpty ||
           qty == null ||
           qty <= 0) {
         errors.add('cart_items.csv: invalid cart row $shopId/$productId');
+        continue;
+      }
+      final pairKey = '$shopId::$productId';
+      if (!seenCartPairs.add(pairKey)) {
+        errors.add(
+          'cart_items.csv: duplicate cart entry for $shopId/$productId',
+        );
         continue;
       }
       final invHasProduct = (shopInventories[shopId] ?? const [])
@@ -1076,15 +1444,57 @@ class OperationalCsvCodec {
       cartsByShop.putIfAbsent(shopId, () => {})[productId] = qty;
     }
 
+    final orderIdsFromOrders = <String>{};
+    final orderCodesFromOrders = <String>{};
+    for (final row in orderRows) {
+      final id = (row['id'] ?? '').trim();
+      final code = (row['order_code'] ?? '').trim();
+      if (id.isNotEmpty) {
+        if (!orderIdsFromOrders.add(id)) {
+          errors.add('orders.csv: duplicate order id $id');
+        }
+      }
+      if (code.isNotEmpty) {
+        if (!orderCodesFromOrders.add(code)) {
+          errors.add('orders.csv: duplicate order_code $code');
+        }
+      }
+    }
+
     final orderItemsByOrder = <String, List<OrderItem>>{};
-    final orderIdsFromOrders = orderRows.map((r) => r['id'] ?? '').toSet();
+    final seenOrderItemIds = <String>{};
     for (final row in orderItemRows) {
-      final orderId = row['order_id'] ?? '';
-      final id = row['id'] ?? '';
-      final productId = row['product_id'] ?? '';
-      if (id.isEmpty || !orderIdsFromOrders.contains(orderId) || productId.isEmpty) {
-        errors.add('order_items.csv: dangling order_id $orderId');
+      final orderId = (row['order_id'] ?? '').trim();
+      final id = (row['id'] ?? '').trim();
+      final productId = (row['product_id'] ?? '').trim();
+      if (id.isEmpty ||
+          !orderIdsFromOrders.contains(orderId) ||
+          productId.isEmpty) {
+        errors.add('order_items.csv: dangling order_id $orderId or missing id/product_id');
         continue;
+      }
+      if (!seenOrderItemIds.add(id)) {
+        errors.add('order_items.csv: duplicate item id $id');
+        continue;
+      }
+      final unitPrice = double.tryParse(row['unit_price'] ?? '');
+      final qty = int.tryParse(row['quantity'] ?? '');
+      if (unitPrice == null || !unitPrice.isFinite || unitPrice < 0) {
+        errors.add('order_items.csv: invalid unit_price for item $id');
+        continue;
+      }
+      if (qty == null || qty <= 0) {
+        errors.add('order_items.csv: invalid quantity for item $id');
+        continue;
+      }
+      final subPriceRaw = (row['substitute_price'] ?? '').trim();
+      double? subPrice;
+      if (subPriceRaw.isNotEmpty) {
+        subPrice = double.tryParse(subPriceRaw);
+        if (subPrice == null || !subPrice.isFinite || subPrice < 0) {
+          errors.add('order_items.csv: invalid substitute_price for item $id');
+          continue;
+        }
       }
       orderItemsByOrder.putIfAbsent(orderId, () => []).add(
             OrderItem(
@@ -1092,8 +1502,8 @@ class OperationalCsvCodec {
               productId: productId,
               productName: row['product_name'] ?? '',
               packSize: row['pack_size'] ?? '',
-              unitPrice: double.tryParse(row['unit_price'] ?? '') ?? 0,
-              quantity: int.tryParse(row['quantity'] ?? '') ?? 1,
+              unitPrice: unitPrice,
+              quantity: qty,
               barcode: (row['barcode'] ?? '').isEmpty ? null : row['barcode'],
               isLooseWeight: row['is_loose_weight'] == 'true',
               finalWeightKg: double.tryParse(row['final_weight_kg'] ?? ''),
@@ -1110,7 +1520,7 @@ class OperationalCsvCodec {
               substituteName: (row['substitute_name'] ?? '').isEmpty
                   ? null
                   : row['substitute_name'],
-              substitutePrice: double.tryParse(row['substitute_price'] ?? ''),
+              substitutePrice: subPrice,
               customerChoice: CustomerMissingChoice.values.firstWhere(
                 (e) => e.name == row['customer_choice'],
                 orElse: () => CustomerMissingChoice.pending,
@@ -1121,14 +1531,19 @@ class OperationalCsvCodec {
 
     final logsByOrder = <String, List<OrderStatusLog>>{};
     for (final row in orderLogRows) {
-      final orderId = row['order_id'] ?? '';
+      final orderId = (row['order_id'] ?? '').trim();
       if (!orderIdsFromOrders.contains(orderId)) {
         errors.add('order_status_logs.csv: dangling order_id $orderId');
         continue;
       }
+      final statusRaw = (row['status'] ?? '').trim();
+      if (!_validOrderStatuses.contains(statusRaw)) {
+        errors.add('order_status_logs.csv: invalid status "$statusRaw" for $orderId');
+        continue;
+      }
       logsByOrder.putIfAbsent(orderId, () => []).add(
             OrderStatusLog(
-              status: OrderStatusLabel.fromDb(row['status']),
+              status: OrderStatusLabel.fromDb(statusRaw),
               note: row['note'] ?? '',
               timestamp: DateTime.tryParse(row['timestamp'] ?? '') ??
                   DateTime.now(),
@@ -1138,11 +1553,30 @@ class OperationalCsvCodec {
 
     final orders = <PurchoonyOrder>[];
     for (final row in orderRows) {
-      final id = row['id'] ?? '';
-      final shopId = row['shop_id'] ?? '';
+      final id = (row['id'] ?? '').trim();
+      final shopId = (row['shop_id'] ?? '').trim();
       if (id.isEmpty || !shopIds.contains(shopId)) {
         errors.add('orders.csv: invalid id ($id) or shop_id ($shopId)');
         continue;
+      }
+      final statusRaw = (row['status'] ?? '').trim();
+      if (!_validOrderStatuses.contains(statusRaw)) {
+        errors.add('orders.csv: invalid status "$statusRaw" for $id');
+        continue;
+      }
+      final paymentRaw = (row['payment_method'] ?? 'cod').trim();
+      if (!_validPaymentMethods.contains(paymentRaw)) {
+        errors.add('orders.csv: invalid payment_method "$paymentRaw" for $id');
+        continue;
+      }
+      final ratingRaw = (row['delivery_rating'] ?? '').trim();
+      int? rating;
+      if (ratingRaw.isNotEmpty) {
+        rating = int.tryParse(ratingRaw);
+        if (rating == null || rating < 1 || rating > 5) {
+          errors.add('orders.csv: invalid delivery_rating "$ratingRaw" for $id');
+          continue;
+        }
       }
       orders.add(
         PurchoonyOrder(
@@ -1156,11 +1590,11 @@ class OperationalCsvCodec {
           deliveryAddress: row['delivery_address'] ?? '',
           deliveryNote: row['delivery_note'] ?? '',
           items: orderItemsByOrder[id] ?? <OrderItem>[],
-          status: OrderStatusLabel.fromDb(row['status']),
+          status: OrderStatusLabel.fromDb(statusRaw),
           placedAt:
               DateTime.tryParse(row['placed_at'] ?? '') ?? DateTime.now(),
           logs: logsByOrder[id] ?? <OrderStatusLog>[],
-          deliveryRating: int.tryParse(row['delivery_rating'] ?? ''),
+          deliveryRating: rating,
           deliveredAt: (row['delivered_at'] ?? '').isEmpty
               ? null
               : DateTime.tryParse(row['delivered_at']!),
@@ -1171,10 +1605,9 @@ class OperationalCsvCodec {
             (e) => e.name == row['delivery_slot'],
             orElse: () => DeliverySlot.deliverNow,
           ),
-          paymentMethod: PaymentMethod.values.firstWhere(
-            (e) => e.name == row['payment_method'],
-            orElse: () => PaymentMethod.cod,
-          ),
+          paymentMethod: paymentRaw == 'khata'
+              ? PaymentMethod.khata
+              : PaymentMethod.cod,
           voiceOrListNote: row['voice_or_list_note'] ?? '',
           slipPhotoPath: (row['slip_photo_path'] ?? '').isEmpty
               ? null
@@ -1186,11 +1619,16 @@ class OperationalCsvCodec {
     }
 
     final issues = <OrderIssue>[];
+    final seenIssueIds = <String>{};
     for (final row in issueRows) {
-      final id = row['id'] ?? '';
-      final orderId = row['order_id'] ?? '';
+      final id = (row['id'] ?? '').trim();
+      final orderId = (row['order_id'] ?? '').trim();
       if (id.isEmpty || !orderIdsFromOrders.contains(orderId)) {
         errors.add('order_issues.csv: invalid issue id or order_id $orderId');
+        continue;
+      }
+      if (!seenIssueIds.add(id)) {
+        errors.add('order_issues.csv: duplicate issue id $id');
         continue;
       }
       issues.add(
@@ -1209,27 +1647,58 @@ class OperationalCsvCodec {
       );
     }
 
-    final notifications = notificationRows
-        .where((r) => (r['id'] ?? '').isNotEmpty)
-        .map(
-          (r) => AppNotification(
-            id: r['id']!,
-            title: r['title'] ?? '',
-            body: r['body'] ?? '',
-            createdAt: DateTime.tryParse(r['created_at'] ?? '') ??
-                DateTime.now(),
-            read: r['read'] == 'true',
-          ),
-        )
-        .toList();
+    final notifications = <AppNotification>[];
+    final seenNotificationIds = <String>{};
+    for (final r in notificationRows) {
+      final id = (r['id'] ?? '').trim();
+      if (id.isEmpty) {
+        errors.add('notifications.csv: row missing id');
+        continue;
+      }
+      if (!seenNotificationIds.add(id)) {
+        errors.add('notifications.csv: duplicate id $id');
+        continue;
+      }
+      notifications.add(
+        AppNotification(
+          id: id,
+          title: r['title'] ?? '',
+          body: r['body'] ?? '',
+          createdAt: DateTime.tryParse(r['created_at'] ?? '') ?? DateTime.now(),
+          read: r['read'] == 'true',
+        ),
+      );
+    }
 
-    final basketIds = basketRows.map((r) => r['id'] ?? '').toSet();
+    final basketIds = <String>{};
+    final savedBaskets = <SavedBasket>[];
     final basketItemsById = <String, List<SavedBasketItem>>{};
+    for (final r in basketRows) {
+      final id = (r['id'] ?? '').trim();
+      if (id.isEmpty) {
+        errors.add('saved_baskets.csv: row missing id');
+        continue;
+      }
+      if (!basketIds.add(id)) {
+        errors.add('saved_baskets.csv: duplicate id $id');
+        continue;
+      }
+    }
     for (final row in basketItemRows) {
-      final basketId = row['basket_id'] ?? '';
-      final productId = row['product_id'] ?? '';
+      final basketId = (row['basket_id'] ?? '').trim();
+      final productId = (row['product_id'] ?? '').trim();
       if (!basketIds.contains(basketId) || productId.isEmpty) {
         errors.add('saved_basket_items.csv: dangling basket_id $basketId');
+        continue;
+      }
+      final qty = int.tryParse(row['quantity'] ?? '');
+      final price = double.tryParse(row['price'] ?? '') ?? 0;
+      if (qty == null || qty <= 0) {
+        errors.add('saved_basket_items.csv: invalid quantity for $basketId/$productId');
+        continue;
+      }
+      if (!price.isFinite || price < 0) {
+        errors.add('saved_basket_items.csv: invalid price for $basketId/$productId');
         continue;
       }
       basketItemsById.putIfAbsent(basketId, () => []).add(
@@ -1237,47 +1706,122 @@ class OperationalCsvCodec {
               productId: productId,
               productName: row['product_name'] ?? '',
               packSize: row['pack_size'] ?? '',
-              quantity: int.tryParse(row['quantity'] ?? '') ?? 1,
-              price: double.tryParse(row['price'] ?? '') ?? 0,
+              quantity: qty,
+              price: price,
             ),
           );
     }
+    for (final r in basketRows) {
+      final id = (r['id'] ?? '').trim();
+      if (id.isEmpty || !basketIds.contains(id)) continue;
+      savedBaskets.add(
+        SavedBasket(
+          id: id,
+          name: r['name'] ?? '',
+          items: basketItemsById[id] ?? const [],
+        ),
+      );
+    }
 
-    final savedBaskets = basketRows
-        .where((r) => (r['id'] ?? '').isNotEmpty)
-        .map(
-          (r) => SavedBasket(
-            id: r['id']!,
-            name: r['name'] ?? '',
-            items: basketItemsById[r['id']!] ?? const [],
+    final khataEntries = <KhataEntry>[];
+    if (csvTables.containsKey('khata_entries.csv')) {
+      final seenKhataIds = <String>{};
+      for (final row in khataRows) {
+        final id = (row['id'] ?? '').trim();
+        if (id.isEmpty) {
+          errors.add('khata_entries.csv: row missing id');
+          continue;
+        }
+        if (!seenKhataIds.add(id)) {
+          errors.add('khata_entries.csv: duplicate id $id');
+          continue;
+        }
+        final amount = double.tryParse(row['amount'] ?? '');
+        if (amount == null || !amount.isFinite) {
+          errors.add('khata_entries.csv: invalid amount for $id');
+          continue;
+        }
+        khataEntries.add(
+          KhataEntry(
+            id: id,
+            dateLabel: row['date_label'] ?? '',
+            description: row['description'] ?? '',
+            amount: amount,
           ),
-        )
-        .toList();
+        );
+      }
+    } else if (baseDefaults != null) {
+      khataEntries.addAll(baseDefaults.khataEntries);
+    }
 
     if (errors.isNotEmpty) {
       return CsvImportResult(success: false, errors: errors);
     }
 
+    final meta = metadataRows.isNotEmpty ? metadataRows.first : const <String, String>{};
+    UserLocation parsedLocation = baseDefaults?.userLocation ??
+        const UserLocation(
+          areaColony: 'Indiranagar, 4th Block',
+          latitude: 12.9719,
+          longitude: 77.6412,
+          source: LocationSource.manual,
+        );
+    final rawLocJson = meta['user_location_json'] ?? '';
+    if (rawLocJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawLocJson);
+        if (decoded is Map<String, dynamic>) {
+          parsedLocation = UserLocation.fromJson(decoded);
+        }
+      } catch (_) {
+        // Keep fallback location if optional metadata JSON is malformed.
+      }
+    }
+
+    final parsedAckIds = (meta['acknowledged_shop_order_ids_json'] ?? '').isNotEmpty
+        ? _parseStringListJson(meta['acknowledged_shop_order_ids_json'])
+        : orders.map((o) => o.id).toList();
+
+    final metaNextSeq = int.tryParse(meta['next_order_seq'] ?? '');
+    final metaActiveShopId = (meta['active_shop_id'] ?? '').trim();
+    final metaRadius = double.tryParse(meta['max_radius_km'] ?? '');
+    final metaAccountEmail = (meta['current_account_email'] ?? '').trim();
+    final metaOwnedShopId = (meta['owned_shop_id'] ?? '').trim();
+
     return CsvImportResult(
       success: true,
       snapshot: OperationalSnapshot(
-        seededDemoInitialized: true,
-        nextOrderSeq: baseDefaults?.nextOrderSeq ?? (1043 + orders.length),
-        activeShopId: baseDefaults?.activeShopId ??
-            (shops.isNotEmpty ? shops.first.id : 'shop-1'),
-        customerName: baseDefaults?.customerName ?? 'Ramesh Kumar',
-        customerPhone: baseDefaults?.customerPhone ?? '+919845012345',
-        areaColony: baseDefaults?.areaColony ?? 'Indiranagar, 4th Block',
-        userLocation: baseDefaults?.userLocation ??
-            const UserLocation(
-              areaColony: 'Indiranagar, 4th Block',
-              latitude: 12.9719,
-              longitude: 77.6412,
-              source: LocationSource.manual,
-            ),
-        maxRadiusKm: baseDefaults?.maxRadiusKm ?? 3.0,
-        currentAccountEmail: baseDefaults?.currentAccountEmail,
-        ownedShopId: baseDefaults?.ownedShopId,
+        schemaVersion: int.tryParse(meta['schema_version'] ?? '') ??
+            OperationalSnapshot.currentSchemaVersion,
+        seededDemoInitialized: meta.containsKey('seeded_demo_initialized')
+            ? meta['seeded_demo_initialized'] == 'true'
+            : true,
+        nextOrderSeq: (metaNextSeq != null && metaNextSeq >= 1)
+            ? metaNextSeq
+            : (baseDefaults?.nextOrderSeq ?? (1043 + orders.length)),
+        activeShopId: shopIds.contains(metaActiveShopId)
+            ? metaActiveShopId
+            : (baseDefaults?.activeShopId ??
+                (shops.isNotEmpty ? shops.first.id : 'shop-1')),
+        customerName: (meta['customer_name'] ?? '').isNotEmpty
+            ? meta['customer_name']!
+            : (baseDefaults?.customerName ?? 'Ramesh Kumar'),
+        customerPhone: (meta['customer_phone'] ?? '').isNotEmpty
+            ? meta['customer_phone']!
+            : (baseDefaults?.customerPhone ?? '+919845012345'),
+        areaColony: (meta['area_colony'] ?? '').isNotEmpty
+            ? meta['area_colony']!
+            : (baseDefaults?.areaColony ?? 'Indiranagar, 4th Block'),
+        userLocation: parsedLocation,
+        maxRadiusKm: (metaRadius != null && metaRadius.isFinite && metaRadius > 0)
+            ? metaRadius
+            : (baseDefaults?.maxRadiusKm ?? 3.0),
+        currentAccountEmail: meta.containsKey('current_account_email')
+            ? (metaAccountEmail.isEmpty ? null : metaAccountEmail)
+            : baseDefaults?.currentAccountEmail,
+        ownedShopId: meta.containsKey('owned_shop_id')
+            ? (metaOwnedShopId.isEmpty ? null : metaOwnedShopId)
+            : baseDefaults?.ownedShopId,
         users: users,
         onboardingRequests: onboarding,
         shops: shops,
@@ -1288,9 +1832,18 @@ class OperationalCsvCodec {
         orders: orders,
         issues: issues,
         savedBaskets: savedBaskets,
-        khataEntries: baseDefaults?.khataEntries ?? const [],
+        khataEntries: khataEntries,
         notifications: notifications,
-        acknowledgedShopOrderIds: orders.map((o) => o.id).toList(),
+        acknowledgedShopOrderIds: parsedAckIds,
+        incomingAlertSoundEnabled: meta.containsKey('incoming_alert_sound_enabled')
+            ? meta['incoming_alert_sound_enabled'] == 'true'
+            : (baseDefaults?.incomingAlertSoundEnabled ?? true),
+        orderMelodyEnabled: meta.containsKey('order_melody_enabled')
+            ? meta['order_melody_enabled'] == 'true'
+            : (baseDefaults?.orderMelodyEnabled ?? true),
+        pushNotificationsEnabled: meta.containsKey('push_notifications_enabled')
+            ? meta['push_notifications_enabled'] == 'true'
+            : (baseDefaults?.pushNotificationsEnabled ?? true),
       ),
     );
   }
