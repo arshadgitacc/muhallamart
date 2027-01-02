@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
-
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
+import 'customer_home_screen.dart';
 import 'customer_orders_screen.dart';
 import 'customer_profile_screen.dart';
-import 'nearby_shops_screen.dart';
 
 class CustomerShell extends StatefulWidget {
   const CustomerShell({
@@ -26,7 +25,7 @@ class _CustomerShellState extends State<CustomerShell> {
   @override
   Widget build(BuildContext context) {
     final screens = [
-      NearbyShopsScreen(repo: widget.repo),
+      CustomerHomeScreen(repo: widget.repo),
       CustomerOrdersScreen(repo: widget.repo),
       CustomerProfileScreen(
         repo: widget.repo,
@@ -43,13 +42,14 @@ class _CustomerShellState extends State<CustomerShell> {
         onDestinationSelected: (idx) => setState(() => _index = idx),
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.storefront_outlined),
-            selectedIcon: Icon(Icons.storefront, color: PurchoonyColors.brandGreen),
-            label: 'Shops',
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home, color: PurchoonyColors.brandGreen),
+            label: 'Home',
           ),
           NavigationDestination(
             icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long, color: PurchoonyColors.brandGreen),
+            selectedIcon:
+                Icon(Icons.receipt_long, color: PurchoonyColors.brandGreen),
             label: 'My Orders',
           ),
           NavigationDestination(
