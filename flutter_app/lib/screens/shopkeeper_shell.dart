@@ -8,6 +8,7 @@ import '../widgets/common_widgets.dart';
 import 'notifications_sheet.dart';
 import 'shop_cash_history_screen.dart';
 import 'shopkeeper_inventory_screen.dart';
+import 'shopkeeper_orders_screen.dart';
 import 'shopkeeper_packing_screen.dart';
 import 'shopkeeper_review_screen.dart';
 
@@ -80,8 +81,9 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'New Order #${order.orderCode}!',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  'New Order from ${order.customerName}!',
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.w800),
                 ),
               ),
             ],
@@ -92,12 +94,14 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
             children: [
               Text(
                 '${order.customerName} · ${order.deliverySlot.label}',
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                style:
+                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 4),
               Text(
                 order.deliveryAddress,
-                style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.inkMuted),
+                style: const TextStyle(
+                    fontSize: 12.5, color: PurchoonyColors.inkMuted),
               ),
               const SizedBox(height: 10),
               Container(
@@ -125,7 +129,8 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
                           .join(', '),
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12.5, color: PurchoonyColors.ink),
+                      style: const TextStyle(
+                          fontSize: 12.5, color: PurchoonyColors.ink),
                     ),
                   ],
                 ),
@@ -168,6 +173,7 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
     final screens = [
       ShopkeeperReviewScreen(repo: widget.repo),
       ShopkeeperPackingScreen(repo: widget.repo),
+      ShopkeeperOrdersScreen(repo: widget.repo),
       ShopkeeperInventoryScreen(repo: widget.repo),
       ShopCashHistoryScreen(repo: widget.repo),
     ];
@@ -184,10 +190,17 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(shop.name, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
+                Text(shop.name,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700)),
                 const Text(
                   'Purchoony Shopkeeper',
-                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12, fontWeight: FontWeight.w400),
+                  style: TextStyle(
+                      color: Color(0xFFCBD5E1),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w400),
                 ),
               ],
             ),
@@ -198,7 +211,8 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
                 icon: Badge(
                   isLabelVisible: widget.repo.unreadNotificationCount > 0,
                   label: Text('${widget.repo.unreadNotificationCount}'),
-                  child: const Icon(Icons.notifications_outlined, color: Colors.white),
+                  child: const Icon(Icons.notifications_outlined,
+                      color: Colors.white),
                 ),
               ),
               if (widget.repo.canSwitchRole)
@@ -206,7 +220,8 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
                   onPressed: widget.onSwitchToCustomerMode,
                   child: const Text(
                     'Customer',
-                    style: TextStyle(color: Color(0xFF86EFAC), fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                        color: Color(0xFF86EFAC), fontWeight: FontWeight.w600),
                   ),
                 ),
               IconButton(
@@ -232,23 +247,33 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
                 selectedIcon: Badge(
                   isLabelVisible: pendingReviewCount > 0,
                   label: Text('$pendingReviewCount'),
-                  child: const Icon(Icons.inbox, color: PurchoonyColors.brandGreen),
+                  child: const Icon(Icons.inbox,
+                      color: PurchoonyColors.brandGreen),
                 ),
                 label: 'New',
               ),
               const NavigationDestination(
                 icon: Icon(Icons.local_shipping_outlined),
-                selectedIcon: Icon(Icons.local_shipping, color: PurchoonyColors.brandGreen),
+                selectedIcon: Icon(Icons.local_shipping,
+                    color: PurchoonyColors.brandGreen),
                 label: 'Packing',
               ),
               const NavigationDestination(
+                icon: Icon(Icons.receipt_long_outlined),
+                selectedIcon:
+                    Icon(Icons.receipt_long, color: PurchoonyColors.brandGreen),
+                label: 'Orders',
+              ),
+              const NavigationDestination(
                 icon: Icon(Icons.inventory_2_outlined),
-                selectedIcon: Icon(Icons.inventory_2, color: PurchoonyColors.brandGreen),
+                selectedIcon:
+                    Icon(Icons.inventory_2, color: PurchoonyColors.brandGreen),
                 label: 'Stock',
               ),
               const NavigationDestination(
                 icon: Icon(Icons.payments_outlined),
-                selectedIcon: Icon(Icons.payments, color: PurchoonyColors.brandGreen),
+                selectedIcon:
+                    Icon(Icons.payments, color: PurchoonyColors.brandGreen),
                 label: 'Cash',
               ),
             ],
@@ -258,4 +283,3 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
     );
   }
 }
-

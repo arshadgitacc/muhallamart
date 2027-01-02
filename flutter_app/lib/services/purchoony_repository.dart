@@ -41,6 +41,116 @@ class AuthActionResult {
   final String? message;
 }
 
+/// Filter options for the Shopkeeper All Orders view.
+/// Reuses [OrderStatus] directly rather than duplicating status definitions.
+enum ShopkeeperOrderFilter {
+  all,
+  active,
+  closed,
+  cancelled,
+  placed,
+  reviewing,
+  missingItemAlert,
+  packing,
+  outForDelivery,
+  delivered,
+}
+
+extension ShopkeeperOrderFilterX on ShopkeeperOrderFilter {
+  String get label {
+    switch (this) {
+      case ShopkeeperOrderFilter.all:
+        return 'All';
+      case ShopkeeperOrderFilter.active:
+        return 'Active / Current';
+      case ShopkeeperOrderFilter.closed:
+        return 'Closed';
+      case ShopkeeperOrderFilter.cancelled:
+        return 'Cancelled';
+      case ShopkeeperOrderFilter.placed:
+        return 'Placed';
+      case ShopkeeperOrderFilter.reviewing:
+        return 'Reviewing';
+      case ShopkeeperOrderFilter.missingItemAlert:
+        return 'Missing Item Alert';
+      case ShopkeeperOrderFilter.packing:
+        return 'Packing';
+      case ShopkeeperOrderFilter.outForDelivery:
+        return 'Out for Delivery';
+      case ShopkeeperOrderFilter.delivered:
+        return 'Delivered';
+    }
+  }
+
+  bool get isPrimaryGroup =>
+      this == ShopkeeperOrderFilter.all ||
+      this == ShopkeeperOrderFilter.active ||
+      this == ShopkeeperOrderFilter.closed ||
+      this == ShopkeeperOrderFilter.cancelled;
+
+  bool matches(PurchoonyOrder order) {
+    switch (this) {
+      case ShopkeeperOrderFilter.all:
+        return true;
+      case ShopkeeperOrderFilter.active:
+        return order.status.isActive;
+      case ShopkeeperOrderFilter.closed:
+        return order.status == OrderStatus.closed;
+      case ShopkeeperOrderFilter.cancelled:
+        return order.status == OrderStatus.cancelled;
+      case ShopkeeperOrderFilter.placed:
+        return order.status == OrderStatus.placed;
+      case ShopkeeperOrderFilter.reviewing:
+        return order.status == OrderStatus.reviewing;
+      case ShopkeeperOrderFilter.missingItemAlert:
+        return order.status == OrderStatus.missingItemAlert;
+      case ShopkeeperOrderFilter.packing:
+        return order.status == OrderStatus.packing;
+      case ShopkeeperOrderFilter.outForDelivery:
+        return order.status == OrderStatus.outForDelivery;
+      case ShopkeeperOrderFilter.delivered:
+        return order.status == OrderStatus.delivered;
+    }
+  }
+}
+
+/// Verified shop financial summary computed from unique orders of a single shop.
+///
+/// Distinctions enforced:
+/// - Only `OrderStatus.closed` orders qualify as [totalCompletedSales].
+/// - `OrderStatus.delivered` orders awaiting customer confirmation are tracked
+///   separately in [deliveredAwaitingClosureCount] / [deliveredAwaitingClosureTotal].
+/// - `OrderStatus.cancelled` orders are excluded from all sales/collection totals.
+/// - Only `PaymentMethod.cod` orders with `cashCollected == true` count toward
+///   [totalCodCashCollected]; uncollected COD orders remain in [pendingCodCollection].
+/// - `PaymentMethod.khata` sales are tracked separately in [totalKhataSales].
+/// - Adjusted totals (`order.adjustedTotal`) are used consistently.
+class ShopIncomeSummary {
+  const ShopIncomeSummary({
+    required this.totalCompletedSales,
+    required this.totalCodCashCollected,
+    required this.totalKhataSales,
+    required this.pendingCodCollection,
+    required this.completedOrderCount,
+    required this.cancelledOrderCount,
+    required this.activeOrderCount,
+    required this.deliveredAwaitingClosureCount,
+    required this.deliveredAwaitingClosureTotal,
+    required this.totalOrdersCount,
+  });
+
+  final double totalCompletedSales;
+  final double totalCodCashCollected;
+  final double totalKhataSales;
+  final double pendingCodCollection;
+  final int completedOrderCount;
+  final int cancelledOrderCount;
+  final int activeOrderCount;
+  final int deliveredAwaitingClosureCount;
+  final double deliveredAwaitingClosureTotal;
+  final int totalOrdersCount;
+}
+
 /// Unified state repository powering both Customer Mode and Shopkeeper Mode
 /// with durable local operational persistence and read-only Supabase master
 /// product catalogue integration.
@@ -2714,6 +2824,126 @@ class PurchoonyRepository extends ChangeNotifier {
   PurchoonyOrder? _findOrder(String id) {
     final match = orders.where((o) => o.id == id);
     return match.isEmpty ? null : match.first;
+  }
+
+  /// Returns all unique orders belonging to [shopId], sorted newest-first.
+  List<PurchoonyOrder> ordersForShop(String shopId) {
+    final seenIds = <String>{};
+    final result = <PurchoonyOrder>[];
+    for (final order in orders) {
+      if (order.shopId != shopId) continue;
+      if (!seenIds.add(order.id)) continue;
+      result.add(order);
+    }
+    result.sort((a, b) => b.placedAt.compareTo(a.placedAt));
+    return result;
+  }
+
+  /// Returns orders for [shopId] matching [filter] without mutating order state.
+  List<PurchoonyOrder> filterOrdersForShop(
+    String shopId,
+    ShopkeeperOrderFilter filter,
+  ) {
+    return ordersForShop(shopId).where(filter.matches).toList();
+  }
+
+  /// Computes exact order counts for every [ShopkeeperOrderFilter] for [shopId].
+  Map<ShopkeeperOrderFilter, int> orderFilterCountsForShop(String shopId) {
+    final shopOrders = ordersForShop(shopId);
+    final counts = <ShopkeeperOrderFilter, int>{};
+    for (final filter in ShopkeeperOrderFilter.values) {
+      counts[filter] = shopOrders.where(filter.matches).length;
+    }
+    return counts;
+  }
+
+  /// Computes accurate shop income totals for [shopId] without double-counting.
+  ShopIncomeSummary shopIncomeSummary(String shopId) {
+    final uniqueOrders = ordersForShop(shopId);
+    double totalCompletedSales = 0;
+    double totalCodCashCollected = 0;
+    double totalKhataSales = 0;
+    double pendingCodCollection = 0;
+    double deliveredAwaitingClosureTotal = 0;
+    int completedOrderCount = 0;
+    int cancelledOrderCount = 0;
+    int activeOrderCount = 0;
+    int deliveredAwaitingClosureCount = 0;
+
+    for (final order in uniqueOrders) {
+      final rawTotal = order.adjustedTotal;
+      final total = (rawTotal.isFinite && rawTotal > 0) ? rawTotal : 0.0;
+
+      if (order.status == OrderStatus.cancelled) {
+        cancelledOrderCount++;
+        continue;
+      }
+
+      if (order.status.isActive) {
+        activeOrderCount++;
+      }
+
+      if (order.status == OrderStatus.closed) {
+        completedOrderCount++;
+        totalCompletedSales += total;
+        if (order.paymentMethod == PaymentMethod.khata) {
+          totalKhataSales += total;
+        } else if (order.cashCollected) {
+          totalCodCashCollected += total;
+        } else {
+          pendingCodCollection += total;
+        }
+        continue;
+      }
+
+      if (order.status == OrderStatus.delivered) {
+        deliveredAwaitingClosureCount++;
+        deliveredAwaitingClosureTotal += total;
+      }
+
+      if (order.paymentMethod == PaymentMethod.cod) {
+        if (order.cashCollected) {
+          totalCodCashCollected += total;
+        } else if (order.status == OrderStatus.outForDelivery ||
+            order.status == OrderStatus.delivered) {
+          pendingCodCollection += total;
+        }
+      }
+    }
+
+    return ShopIncomeSummary(
+      totalCompletedSales: totalCompletedSales,
+      totalCodCashCollected: totalCodCashCollected,
+      totalKhataSales: totalKhataSales,
+      pendingCodCollection: pendingCodCollection,
+      completedOrderCount: completedOrderCount,
+      cancelledOrderCount: cancelledOrderCount,
+      activeOrderCount: activeOrderCount,
+      deliveredAwaitingClosureCount: deliveredAwaitingClosureCount,
+      deliveredAwaitingClosureTotal: deliveredAwaitingClosureTotal,
+      totalOrdersCount: uniqueOrders.length,
+    );
+  }
+
+  /// Returns reported issues strictly linked to [orderId].
+  List<OrderIssue> issuesForOrder(String orderId) {
+    return issues.where((issue) => issue.orderId == orderId).toList();
+  }
+
+  /// Returns reported issues strictly linked to orders belonging to [shopId].
+  List<OrderIssue> issuesForShop(String shopId) {
+    final shopOrderIds = ordersForShop(shopId).map((o) => o.id).toSet();
+    return issues
+        .where((issue) => shopOrderIds.contains(issue.orderId))
+        .toList();
+  }
+
+  /// Resolves the best cached image URL for a master product, if available.
+  String? imageUrlForProductId(String productId) {
+    final idx = masterProducts.indexWhere((p) => p.id == productId);
+    if (idx == -1) return null;
+    final product = masterProducts[idx];
+    return product.primaryImage?.imageUrl ?? product.imageUrl;
   }
 
   /// Looks up a packaged shop inventory item by its EAN-13/UPC barcode.

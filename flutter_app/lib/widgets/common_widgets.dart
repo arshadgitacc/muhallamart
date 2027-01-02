@@ -6,7 +6,8 @@ import '../models/models.dart';
 import '../theme/purchoony_theme.dart';
 
 String formatRupees(double amount) {
-  final fmt = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+  final fmt =
+      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
   return fmt.format(amount);
 }
 
@@ -90,7 +91,8 @@ class EmptyStateView extends StatelessWidget {
             Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13.5, color: PurchoonyColors.inkMuted),
+              style: const TextStyle(
+                  fontSize: 13.5, color: PurchoonyColors.inkMuted),
             ),
           ],
         ),
@@ -120,7 +122,9 @@ String? productAssetForName(String name) {
   if (key.contains('salt')) {
     return 'assets/products/salt.jpg';
   }
-  if (key.contains('turmeric') || key.contains('haldi') || key.contains('spice')) {
+  if (key.contains('turmeric') ||
+      key.contains('haldi') ||
+      key.contains('spice')) {
     return 'assets/products/turmeric.jpg';
   }
   if (key.contains('besan') || key.contains('gram')) {
@@ -135,7 +139,9 @@ String? productAssetForName(String name) {
   if (key.contains('tea') || key.contains('chai')) {
     return 'assets/products/tea.jpg';
   }
-  if (key.contains('biscuit') || key.contains('parle') || key.contains('snack')) {
+  if (key.contains('biscuit') ||
+      key.contains('parle') ||
+      key.contains('snack')) {
     return 'assets/products/biscuits.jpg';
   }
   return null;
@@ -241,7 +247,7 @@ Future<String?> showShopkeeperCancelDialog(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) => AlertDialog(
-        title: Text('Cancel Order #${order.orderCode}?'),
+        title: Text('Cancel ${order.customerName}\'s Order?'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -249,7 +255,8 @@ Future<String?> showShopkeeperCancelDialog(
             children: [
               Text(
                 'Choose a reason to share with ${order.customerName}. No COD cash or Khata charge will apply.',
-                style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
+                style: const TextStyle(
+                    fontSize: 13, color: PurchoonyColors.inkMuted),
               ),
               const SizedBox(height: 12),
               ...reasons.map((reason) {
@@ -258,7 +265,8 @@ Future<String?> showShopkeeperCancelDialog(
                   borderRadius: BorderRadius.circular(8),
                   onTap: () => setDialogState(() => selectedReason = reason),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
                     child: Row(
                       children: [
                         Icon(
