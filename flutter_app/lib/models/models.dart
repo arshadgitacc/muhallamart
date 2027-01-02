@@ -20,7 +20,8 @@ extension AppUserRoleCodec on AppUserRole {
     }
   }
 
-  static AppUserRole fromDb(String? raw, {UserRole fallback = UserRole.customer}) {
+  static AppUserRole fromDb(String? raw,
+      {UserRole fallback = UserRole.customer}) {
     switch (raw?.trim().toLowerCase()) {
       case 'admin':
         return AppUserRole.admin;
@@ -148,7 +149,8 @@ class AuthAccount {
     final baseRole = (json['role'] as String?) == 'shopkeeper'
         ? UserRole.shopkeeper
         : UserRole.customer;
-    final authSource = AccountAuthSourceCodec.fromDb(json['auth_source'] as String?);
+    final authSource =
+        AccountAuthSourceCodec.fromDb(json['auth_source'] as String?);
     final parsedAppRole = AppUserRoleCodec.fromDb(
       json['app_role'] as String?,
       fallback: baseRole,
@@ -193,6 +195,7 @@ class ShopOnboardingRequest {
     this.businessNotes = '',
     this.status = ShopOnboardingStatus.pendingApproval,
     this.adminNotes,
+    this.approvedShopId,
     required this.submittedAt,
     this.reviewedAt,
   });
@@ -214,6 +217,7 @@ class ShopOnboardingRequest {
   String businessNotes;
   ShopOnboardingStatus status;
   String? adminNotes;
+  String? approvedShopId;
   DateTime submittedAt;
   DateTime? reviewedAt;
 
@@ -235,6 +239,7 @@ class ShopOnboardingRequest {
         'business_notes': businessNotes,
         'status': status.dbValue,
         'admin_notes': adminNotes,
+        'approved_shop_id': approvedShopId,
         'submitted_at': submittedAt.toIso8601String(),
         'reviewed_at': reviewedAt?.toIso8601String(),
       };
@@ -252,13 +257,15 @@ class ShopOnboardingRequest {
         openTime: json['open_time'] as String? ?? '7:00 AM',
         closeTime: json['close_time'] as String? ?? '10:00 PM',
         minOrderAmount: (json['min_order_amount'] as num?)?.toDouble() ?? 0,
-        categories: (json['categories'] as List?)?.whereType<String>().toList() ??
-            const [],
+        categories:
+            (json['categories'] as List?)?.whereType<String>().toList() ??
+                const [],
         latitude: (json['latitude'] as num?)?.toDouble(),
         longitude: (json['longitude'] as num?)?.toDouble(),
         businessNotes: json['business_notes'] as String? ?? '',
         status: ShopOnboardingStatusLabel.fromDb(json['status'] as String?),
         adminNotes: json['admin_notes'] as String?,
+        approvedShopId: json['approved_shop_id'] as String?,
         submittedAt:
             DateTime.tryParse('${json['submitted_at']}') ?? DateTime.now(),
         reviewedAt: json['reviewed_at'] != null
@@ -300,7 +307,8 @@ extension OrderStatusLabel on OrderStatus {
     }
   }
 
-  bool get isActive => this != OrderStatus.closed && this != OrderStatus.cancelled;
+  bool get isActive =>
+      this != OrderStatus.closed && this != OrderStatus.cancelled;
 
   String get dbValue {
     switch (this) {
@@ -428,7 +436,8 @@ class SavedBasket {
   final String name;
   final List<SavedBasketItem> items;
 
-  double get total => items.fold<double>(0, (sum, i) => sum + i.price * i.quantity);
+  double get total =>
+      items.fold<double>(0, (sum, i) => sum + i.price * i.quantity);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -502,8 +511,7 @@ class AppNotification {
         id: json['id'] as String,
         title: json['title'] as String? ?? '',
         body: json['body'] as String? ?? '',
-        createdAt:
-            DateTime.tryParse('${json['created_at']}') ?? DateTime.now(),
+        createdAt: DateTime.tryParse('${json['created_at']}') ?? DateTime.now(),
         read: json['read'] as bool? ?? false,
       );
 }
@@ -658,8 +666,9 @@ class KiranaShop {
         openTime: json['open_time'] as String? ?? '7:00 AM',
         closeTime: json['close_time'] as String? ?? '10:00 PM',
         minOrderAmount: (json['min_order_amount'] as num?)?.toDouble() ?? 0,
-        categories: (json['categories'] as List?)?.whereType<String>().toList() ??
-            const [],
+        categories:
+            (json['categories'] as List?)?.whereType<String>().toList() ??
+                const [],
         latitude: (json['latitude'] as num?)?.toDouble(),
         longitude: (json['longitude'] as num?)?.toDouble(),
         isOpen: json['is_open'] as bool? ?? true,
@@ -1051,9 +1060,8 @@ class MasterProduct {
       badge: json['badge'] as String?,
       imageUrl: sanitizeImageUrl(json['image_url'] as String?),
       images: parsedImages,
-      searchTags: rawTags is List
-          ? rawTags.whereType<String>().toList()
-          : const [],
+      searchTags:
+          rawTags is List ? rawTags.whereType<String>().toList() : const [],
       isActive: json['is_active'] as bool? ?? true,
       isLiveCatalogItem: true,
     );

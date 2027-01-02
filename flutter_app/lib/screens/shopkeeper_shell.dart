@@ -201,13 +201,14 @@ class _ShopkeeperShellState extends State<ShopkeeperShell> {
                   child: const Icon(Icons.notifications_outlined, color: Colors.white),
                 ),
               ),
-              TextButton(
-                onPressed: widget.onSwitchToCustomerMode,
-                child: const Text(
-                  'Customer',
-                  style: TextStyle(color: Color(0xFF86EFAC), fontWeight: FontWeight.w600),
+              if (widget.repo.canSwitchRole)
+                TextButton(
+                  onPressed: widget.onSwitchToCustomerMode,
+                  child: const Text(
+                    'Customer',
+                    style: TextStyle(color: Color(0xFF86EFAC), fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ),
               IconButton(
                 tooltip: 'Sign out',
                 onPressed: () => widget.repo.signOut(),

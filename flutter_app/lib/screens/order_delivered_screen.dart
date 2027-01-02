@@ -165,16 +165,24 @@ class _OrderDeliveredScreenState extends State<OrderDeliveredScreen> {
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('How was your delivery?', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Text(
+                    'Rate this order',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: List.generate(5, (i) {
                       final star = i + 1;
                       return IconButton(
                         onPressed: () => setState(() => _rating = star),
-                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        constraints: const BoxConstraints.tightFor(
+                          width: 40,
+                          height: 40,
+                        ),
                         padding: EdgeInsets.zero,
                         icon: Icon(
                           star <= _rating ? Icons.star_rounded : Icons.star_outline_rounded,

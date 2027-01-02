@@ -52,7 +52,7 @@ class SupabaseService {
     required UserRole role,
   }) async {
     final res = await _client.auth.signUp(
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       password: password,
       data: {
         'full_name': fullName.trim(),
@@ -69,7 +69,7 @@ class SupabaseService {
     required String password,
   }) {
     return _client.auth.signInWithPassword(
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       password: password,
     );
   }
@@ -147,6 +147,23 @@ class SupabaseService {
       type: OtpType.recovery,
     );
     return _client.auth.updateUser(UserAttributes(password: newPassword));
+  }
+
+  Future<UserResponse> updatePassword(String newPassword) {
+    return _client.auth.updateUser(UserAttributes(password: newPassword));
+  }
+
+  /// Queries the trusted server-side `public.is_admin()` RPC.
+  /// Returns `false` if the RPC is unavailable or rejects access.
+  Future<bool> checkIsAdmin() async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) return false;
+    try {
+      final result = await _client.rpc('is_admin');
+      return result == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> signOut() => _client.auth.signOut();

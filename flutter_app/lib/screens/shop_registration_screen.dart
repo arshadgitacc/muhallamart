@@ -250,7 +250,7 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
       appBar: AppBar(
         title: const Text('Shop Onboarding Status'),
         actions: [
-          if (widget.onSwitchToCustomerMode != null)
+          if (widget.repo.canSwitchRole && widget.onSwitchToCustomerMode != null)
             TextButton(
               onPressed: widget.onSwitchToCustomerMode,
               child: const Text('Customer'),
@@ -448,7 +448,7 @@ class _ShopRegistrationScreenState extends State<ShopRegistrationScreen> {
       appBar: AppBar(
         title: const Text('Shop Onboarding Request'),
         actions: [
-          if (widget.onSwitchToCustomerMode != null)
+          if (widget.repo.canSwitchRole && widget.onSwitchToCustomerMode != null)
             TextButton(
               onPressed: widget.onSwitchToCustomerMode,
               child: const Text('Customer'),

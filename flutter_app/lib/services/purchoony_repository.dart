@@ -21,18 +21,22 @@ export 'auth_data_source.dart'
         EmailOtpPurpose,
         LocalDemoAuthDataSource,
         SupabaseAuthDataSource,
-        SupabaseAuthGateway;
+        SupabaseAuthGateway,
+        isValidAuthEmail,
+        validateAuthPasswordStrength;
 
 class AuthActionResult {
   const AuthActionResult({
     required this.success,
     this.requiresOtp = false,
+    this.requiresEmailVerification = false,
     this.demoOtpCode,
     this.message,
   });
 
   final bool success;
   final bool requiresOtp;
+  final bool requiresEmailVerification;
   final String? demoOtpCode;
   final String? message;
 }
@@ -110,7 +114,9 @@ class PurchoonyRepository extends ChangeNotifier {
   bool _seededDemoInitialized = false;
   String? persistenceWarning;
   String? authNoticeMessage;
+  bool isPasswordRecoveryPending = false;
   Map<String, dynamic>? _pendingSupabaseSignUpMetadata;
+  bool _suppressAutoHydrateDuringPortalCheck = false;
   Future<void> _persistQueue = Future<void>.value();
 
   AuthMode get authMode => _authMode;
@@ -119,6 +125,8 @@ class PurchoonyRepository extends ChangeNotifier {
       !isSupabaseAuthMode && _allowLocalDemoAuth && !kReleaseMode;
   bool get isLocalDemoAccountActive =>
       currentAccount?.authSource == AccountAuthSource.localDemo;
+  bool get canSwitchRole =>
+      !isSupabaseAuthMode && currentAccount?.appRole != AppUserRole.admin;
 
   void clearAuthNotice() {
     if (authNoticeMessage == null) return;
@@ -135,23 +143,35 @@ class PurchoonyRepository extends ChangeNotifier {
           case AuthEventType.signedOut:
             currentAccount = null;
             ownedShopId = null;
+            isPasswordRecoveryPending = false;
             _pendingSupabaseSignUpMetadata = null;
             notifyListeners();
             break;
           case AuthEventType.sessionExpired:
             currentAccount = null;
             ownedShopId = null;
+            isPasswordRecoveryPending = false;
             _pendingSupabaseSignUpMetadata = null;
+            authNoticeMessage =
+                event.message ?? 'Your session expired. Please sign in again.';
+            notifyListeners();
+            break;
+          case AuthEventType.passwordRecovery:
+            isPasswordRecoveryPending = true;
             authNoticeMessage = event.message ??
-                'Your session expired. Please sign in again with email OTP.';
+                'Set a new password to finish recovering your account.';
             notifyListeners();
             break;
           case AuthEventType.initialSession:
           case AuthEventType.signedIn:
           case AuthEventType.tokenRefreshed:
           case AuthEventType.userUpdated:
+            if (isPasswordRecoveryPending ||
+                _suppressAutoHydrateDuringPortalCheck) {
+              break;
+            }
             final identity = event.identity;
-            if (identity != null) {
+            if (identity != null && identity.emailVerified) {
               if (currentAccount?.id != identity.id) {
                 ownedShopId = null;
               }
@@ -202,6 +222,7 @@ class PurchoonyRepository extends ChangeNotifier {
     _authDataSource.dispose();
     super.dispose();
   }
+
   final List<PurchoonyOrder> orders = [];
   final List<OrderIssue> issues = [];
   final List<SavedBasket> savedBaskets = [];
@@ -253,6 +274,29 @@ class PurchoonyRepository extends ChangeNotifier {
   ShopOnboardingStatus get onboardingStatus {
     if (ownedShopId != null) return ShopOnboardingStatus.approved;
     return currentOnboardingRequest?.status ?? ShopOnboardingStatus.none;
+  }
+
+  String? _resolveLocalApprovedShopId(ShopOnboardingRequest? request) {
+    if (request == null || request.status != ShopOnboardingStatus.approved) {
+      return null;
+    }
+
+    final savedShopId = request.approvedShopId;
+    if (savedShopId != null && shops.any((shop) => shop.id == savedShopId)) {
+      return savedShopId;
+    }
+
+    final normalized = (String value) => value.trim().toLowerCase();
+    final matches = shops.where((shop) =>
+        normalized(shop.name) == normalized(request.shopName) &&
+        normalized(shop.phone) == normalized(request.phone) &&
+        normalized(shop.streetLandmark) == normalized(request.streetLandmark) &&
+        normalized(shop.areaColony) == normalized(request.areaColony));
+    if (matches.length != 1) return null;
+
+    request.approvedShopId = matches.single.id;
+    _schedulePersist();
+    return request.approvedShopId;
   }
 
   bool get isOwnedShopApproved =>
@@ -613,7 +657,8 @@ class PurchoonyRepository extends ChangeNotifier {
 
   SavedAddress? get defaultAddress {
     if (addresses.isEmpty) return null;
-    return addresses.firstWhere((a) => a.isDefault, orElse: () => addresses.first);
+    return addresses.firstWhere((a) => a.isDefault,
+        orElse: () => addresses.first);
   }
 
   List<ShopInventoryItem> inventoryForShop(String shopId) =>
@@ -625,15 +670,18 @@ class PurchoonyRepository extends ChangeNotifier {
   Map<String, int> cartForShop(String shopId) =>
       cartsByShop[shopId] ?? const {};
 
-  List<String> get activeCartShopIds =>
-      cartsByShop.entries.where((e) => e.value.isNotEmpty).map((e) => e.key).toList();
+  List<String> get activeCartShopIds => cartsByShop.entries
+      .where((e) => e.value.isNotEmpty)
+      .map((e) => e.key)
+      .toList();
 
   int cartItemCountForShop(String shopId) =>
       cartForShop(shopId).values.fold<int>(0, (sum, qty) => sum + qty);
 
   int get totalCartItemCount => cartsByShop.values.fold<int>(
         0,
-        (total, shopCart) => total + shopCart.values.fold<int>(0, (sum, qty) => sum + qty),
+        (total, shopCart) =>
+            total + shopCart.values.fold<int>(0, (sum, qty) => sum + qty),
       );
 
   double cartTotalForShop(String shopId) {
@@ -717,14 +765,58 @@ class PurchoonyRepository extends ChangeNotifier {
     final normalizedEmail = email.trim().toLowerCase();
     authNoticeMessage = null;
 
+    if (!isValidAuthEmail(normalizedEmail)) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Enter a valid email address.',
+      );
+    }
+    final pwdError = validateAuthPasswordStrength(password);
+    if (pwdError != null) {
+      return AuthActionResult(success: false, message: pwdError);
+    }
+
     if (isSupabaseAuthMode) {
-      return sendPasswordlessEmailOtp(
+      final safeRole = role == UserRole.shopkeeper ? 'shopkeeper' : 'customer';
+      final metadata = <String, dynamic>{
+        'role': safeRole,
+        'full_name': fullName.trim(),
+        'phone': phone.trim(),
+        'area_colony': areaColony.trim(),
+      };
+      _pendingSupabaseSignUpMetadata = metadata;
+      final result = await _authDataSource.signUpWithPassword(
         email: normalizedEmail,
-        fullName: fullName,
-        phone: phone,
-        areaColony: areaColony,
+        password: password,
+        fullName: fullName.trim(),
+        phone: phone.trim(),
+        areaColony: areaColony.trim(),
         role: role,
-        shouldCreateUser: true,
+      );
+      if (!result.success) {
+        _pendingSupabaseSignUpMetadata = null;
+        notifyListeners();
+        return AuthActionResult(success: false, message: result.message);
+      }
+      if (!result.requiresOtp && result.identity != null) {
+        final pendingMeta = _pendingSupabaseSignUpMetadata;
+        _pendingSupabaseSignUpMetadata = null;
+        await _hydrateSupabaseIdentity(
+          result.identity!,
+          pendingProfileMeta: pendingMeta,
+        );
+        return AuthActionResult(
+          success: true,
+          requiresOtp: false,
+          message: result.message,
+        );
+      }
+      notifyListeners();
+      return AuthActionResult(
+        success: true,
+        requiresOtp: true,
+        requiresEmailVerification: true,
+        message: result.message,
       );
     }
 
@@ -774,25 +866,116 @@ class PurchoonyRepository extends ChangeNotifier {
     return AuthActionResult(
       success: true,
       requiresOtp: true,
+      requiresEmailVerification: true,
       demoOtpCode: otp,
       message: 'Verification OTP sent to $normalizedEmail.',
     );
+  }
+
+  String? _portalMismatchMessage(
+    AuthAccount account,
+    AppUserRole expectedPortal,
+  ) {
+    if (expectedPortal == AppUserRole.admin) {
+      final isVerifiedAdmin = account.emailVerified &&
+          account.appRole == AppUserRole.admin &&
+          (!isSupabaseAuthMode || account.isBackendVerifiedAdmin);
+      if (!isVerifiedAdmin) {
+        return 'This account is not authorised for Administrator access.';
+      }
+      return null;
+    }
+
+    if (account.appRole == AppUserRole.admin) {
+      return 'This is an Administrator account. Please sign in using Admin Login.';
+    }
+    if (expectedPortal == AppUserRole.shopkeeper &&
+        account.appRole != AppUserRole.shopkeeper) {
+      return 'This account is registered as a Customer. Please use Customer Login.';
+    }
+    if (expectedPortal == AppUserRole.customer &&
+        account.appRole != AppUserRole.customer) {
+      return 'This account is registered as a Shopkeeper. Please use Shopkeeper Login.';
+    }
+    return null;
   }
 
   Future<AuthActionResult> loginWithEmail({
     required String email,
     required String password,
     UserRole? preferredRole,
+    AppUserRole? expectedLoginPortal,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
     authNoticeMessage = null;
 
     if (isSupabaseAuthMode) {
-      return const AuthActionResult(
-        success: false,
-        message:
-            'Password login is disabled in Supabase OTP mode. Sign in with a 6-digit Email OTP.',
-      );
+      _suppressAutoHydrateDuringPortalCheck = true;
+      try {
+        final result = await _authDataSource.signInWithPassword(
+          email: normalizedEmail,
+          password: password,
+        );
+        if (!result.success || result.identity == null) {
+          if (result.requiresEmailVerification) {
+            notifyListeners();
+            return AuthActionResult(
+              success: false,
+              requiresOtp: true,
+              requiresEmailVerification: true,
+              message: result.message,
+            );
+          }
+          notifyListeners();
+          return AuthActionResult(
+            success: false,
+            message: result.message ?? 'Could not sign in. Please try again.',
+          );
+        }
+
+        final identity = result.identity!;
+        if (!identity.emailVerified) {
+          await _authDataSource.signOut();
+          currentAccount = null;
+          ownedShopId = null;
+          notifyListeners();
+          return AuthActionResult(
+            success: false,
+            requiresOtp: true,
+            requiresEmailVerification: true,
+            message:
+                'Please verify your email address ($normalizedEmail) before signing in.',
+          );
+        }
+
+        if (currentAccount?.id != identity.id) {
+          ownedShopId = null;
+        }
+        isPasswordRecoveryPending = false;
+        final hydrated = await _hydrateSupabaseIdentity(
+          identity,
+          notify: expectedLoginPortal == null,
+          assignCurrentAccount: expectedLoginPortal == null,
+        );
+
+        if (expectedLoginPortal != null) {
+          final mismatch =
+              _portalMismatchMessage(hydrated, expectedLoginPortal);
+          if (mismatch != null) {
+            await _authDataSource.signOut();
+            currentAccount = null;
+            ownedShopId = null;
+            notifyListeners();
+            return AuthActionResult(success: false, message: mismatch);
+          }
+          currentAccount = hydrated;
+          notifyListeners();
+        }
+
+        return const AuthActionResult(success: true);
+      } finally {
+        _suppressAutoHydrateDuringPortalCheck = false;
+      }
     }
 
     if (!isLocalDemoAuthAllowed) {
@@ -806,7 +989,8 @@ class PurchoonyRepository extends ChangeNotifier {
     if (record == null) {
       return const AuthActionResult(
         success: false,
-        message: 'No account found for this email. Try Sign Up or use a demo login.',
+        message:
+            'No account found for this email. Try Sign Up or use a demo login.',
       );
     }
     if (record.password != password) {
@@ -814,6 +998,14 @@ class PurchoonyRepository extends ChangeNotifier {
         success: false,
         message: 'Incorrect password. Use Forgot Password if needed.',
       );
+    }
+
+    if (expectedLoginPortal != null) {
+      final mismatch =
+          _portalMismatchMessage(record.account, expectedLoginPortal);
+      if (mismatch != null) {
+        return AuthActionResult(success: false, message: mismatch);
+      }
     }
 
     currentAccount = record.account;
@@ -835,8 +1027,10 @@ class PurchoonyRepository extends ChangeNotifier {
       return AuthActionResult(
         success: true,
         requiresOtp: true,
+        requiresEmailVerification: true,
         demoOtpCode: otp,
-        message: 'Email not verified yet. Enter the OTP sent to $normalizedEmail.',
+        message:
+            'Email not verified yet. Enter the OTP sent to $normalizedEmail.',
       );
     }
     _schedulePersist();
@@ -973,7 +1167,8 @@ class PurchoonyRepository extends ChangeNotifier {
 
     final record = _localUsers[normalizedEmail];
     if (record == null) {
-      return const AuthActionResult(success: false, message: 'Account not found.');
+      return const AuthActionResult(
+          success: false, message: 'Account not found.');
     }
 
     _pendingOtpByEmail.remove(normalizedEmail);
@@ -996,10 +1191,12 @@ class PurchoonyRepository extends ChangeNotifier {
   Future<AuthActionResult> sendForgotPasswordOtp(String email) async {
     final normalizedEmail = email.trim().toLowerCase();
     if (isSupabaseAuthMode) {
-      return const AuthActionResult(
-        success: false,
-        message:
-            'No password needed — sign in directly using a 6-digit Email OTP.',
+      final result = await _authDataSource.sendPasswordReset(normalizedEmail);
+      notifyListeners();
+      return AuthActionResult(
+        success: result.success,
+        requiresOtp: result.requiresOtp,
+        message: result.message,
       );
     }
 
@@ -1033,11 +1230,24 @@ class PurchoonyRepository extends ChangeNotifier {
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
     final token = code.trim();
+    final pwdError = validateAuthPasswordStrength(newPassword);
+    if (pwdError != null) {
+      return AuthActionResult(success: false, message: pwdError);
+    }
+
     if (isSupabaseAuthMode) {
-      return const AuthActionResult(
-        success: false,
-        message:
-            'Password reset is not used in passwordless Email OTP mode.',
+      final result = await _authDataSource.verifyRecoveryOtpAndSetPassword(
+        email: normalizedEmail,
+        code: token,
+        newPassword: newPassword,
+      );
+      if (result.success) {
+        isPasswordRecoveryPending = false;
+        await signOut();
+      }
+      return AuthActionResult(
+        success: result.success,
+        message: result.message,
       );
     }
 
@@ -1057,18 +1267,60 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     final record = _localUsers[normalizedEmail];
     if (record == null) {
-      return const AuthActionResult(success: false, message: 'Account not found.');
+      return const AuthActionResult(
+          success: false, message: 'Account not found.');
     }
 
     _pendingOtpByEmail.remove(normalizedEmail);
     record.password = newPassword;
     record.account.emailVerified = true;
+    isPasswordRecoveryPending = false;
     _schedulePersist();
     notifyListeners();
     return const AuthActionResult(
       success: true,
       message: 'Password reset! You can now sign in with your new password.',
     );
+  }
+
+  Future<AuthActionResult> completePasswordRecovery(String newPassword) async {
+    final pwdError = validateAuthPasswordStrength(newPassword);
+    if (pwdError != null) {
+      return AuthActionResult(success: false, message: pwdError);
+    }
+
+    if (isSupabaseAuthMode) {
+      final result = await _authDataSource.updatePassword(newPassword);
+      if (!result.success) {
+        return AuthActionResult(success: false, message: result.message);
+      }
+      isPasswordRecoveryPending = false;
+      authNoticeMessage = null;
+      await signOut();
+      return AuthActionResult(
+        success: true,
+        message: result.message ??
+            'Password updated! Please sign in with your new password.',
+      );
+    }
+
+    isPasswordRecoveryPending = false;
+    authNoticeMessage = null;
+    notifyListeners();
+    return const AuthActionResult(
+      success: true,
+      message: 'Password updated! Please sign in with your new password.',
+    );
+  }
+
+  Future<void> cancelPasswordRecovery() async {
+    isPasswordRecoveryPending = false;
+    authNoticeMessage = null;
+    if (isSupabaseAuthMode && _authDataSource.hasActiveSession) {
+      await signOut();
+      return;
+    }
+    notifyListeners();
   }
 
   Future<void> signOut() async {
@@ -1078,6 +1330,7 @@ class PurchoonyRepository extends ChangeNotifier {
     // Preserve all local operational data (orders, carts, addresses, shops).
     currentAccount = null;
     ownedShopId = null;
+    isPasswordRecoveryPending = false;
     _pendingOtpByEmail.clear();
     _pendingSupabaseSignUpMetadata = null;
     if (!isSupabaseAuthMode) {
@@ -1102,9 +1355,11 @@ class PurchoonyRepository extends ChangeNotifier {
 
   /// Hydrates a real Supabase Auth identity using the Supabase Auth UUID.
   /// Never looks up or auto-links `_localUsers` demo accounts by email.
-  Future<void> _hydrateSupabaseIdentity(
+  Future<AuthAccount> _hydrateSupabaseIdentity(
     AuthIdentity identity, {
     Map<String, dynamic>? pendingProfileMeta,
+    bool notify = true,
+    bool assignCurrentAccount = true,
   }) async {
     Map<String, dynamic>? profile;
     try {
@@ -1113,12 +1368,19 @@ class PurchoonyRepository extends ChangeNotifier {
       profile = null;
     }
 
+    bool rpcIsAdmin = false;
+    try {
+      rpcIsAdmin = await _authDataSource.checkIsAdmin();
+    } catch (_) {
+      rpcIsAdmin = false;
+    }
+
     final hasBackendProfile = profile != null;
     // Authoritative role resolution:
-    // ONLY `profiles.role == 'admin'` from the backend grants Admin access.
-    // Client metadata / email / cached JSON can NEVER grant Admin.
+    // ONLY server-side `public.is_admin()` RPC or `profiles.role == 'admin'`
+    // grants Admin access. Client metadata / email / cached JSON can NEVER grant Admin.
     final serverRoleRaw = (profile?['role'] as String?)?.trim().toLowerCase();
-    final isBackendAdmin = serverRoleRaw == 'admin';
+    final isBackendAdmin = rpcIsAdmin || serverRoleRaw == 'admin';
 
     final AppUserRole resolvedAppRole;
     if (isBackendAdmin) {
@@ -1152,7 +1414,7 @@ class PurchoonyRepository extends ChangeNotifier {
         (pendingProfileMeta?['area_colony'] as String?) ??
         areaColony;
 
-    // Create initial non-admin profile row if missing after OTP verification.
+    // Create initial non-admin profile row if missing after email verification.
     if (!hasBackendProfile &&
         !isBackendAdmin &&
         resolvedAppRole != AppUserRole.admin &&
@@ -1167,14 +1429,15 @@ class PurchoonyRepository extends ChangeNotifier {
           emailVerified: true,
         );
       } catch (_) {
-        // Defer safely if `profiles` table isn't deployed yet in Phase 6A.
+        // Defer safely if `profiles` table isn't deployed yet.
       }
     }
 
-    currentAccount = AuthAccount(
+    final account = AuthAccount(
       id: identity.id,
       email: identity.email,
-      fullName: fullName.isNotEmpty ? fullName : identity.email.split('@').first,
+      fullName:
+          fullName.isNotEmpty ? fullName : identity.email.split('@').first,
       phone: phone,
       areaColony: area,
       role: resolvedAppRole.toUserRole(),
@@ -1183,9 +1446,21 @@ class PurchoonyRepository extends ChangeNotifier {
       emailVerified: identity.emailVerified,
       isBackendVerifiedAdmin: isBackendAdmin,
     );
+    if (assignCurrentAccount) {
+      currentAccount = account;
+    }
 
     // Never link local demo shops to real Supabase Auth UUIDs by email or name.
     ownedShopId = null;
+
+    if (!SupabaseConfig.isConfigured) {
+      final localShopId =
+          _resolveLocalApprovedShopId(_onboardingByOwnerId[identity.id]);
+      if (localShopId != null) {
+        ownedShopId = localShopId;
+        activeShopId = localShopId;
+      }
+    }
 
     if (SupabaseConfig.isConfigured) {
       try {
@@ -1202,12 +1477,14 @@ class PurchoonyRepository extends ChangeNotifier {
             areaColony: reqRow['area_colony'] as String,
             openTime: (reqRow['open_time'] as String?) ?? '7:00 AM',
             closeTime: (reqRow['close_time'] as String?) ?? '10:00 PM',
-            minOrderAmount: ((reqRow['min_order_amount'] as num?) ?? 0).toDouble(),
+            minOrderAmount:
+                ((reqRow['min_order_amount'] as num?) ?? 0).toDouble(),
             categories: List<String>.from(reqRow['categories'] ?? const []),
             latitude: (reqRow['latitude'] as num?)?.toDouble(),
             longitude: (reqRow['longitude'] as num?)?.toDouble(),
             businessNotes: (reqRow['business_notes'] as String?) ?? '',
-            status: ShopOnboardingStatusLabel.fromDb(reqRow['status'] as String?),
+            status:
+                ShopOnboardingStatusLabel.fromDb(reqRow['status'] as String?),
             adminNotes: reqRow['admin_notes'] as String?,
             submittedAt:
                 DateTime.tryParse('${reqRow['created_at']}') ?? DateTime.now(),
@@ -1224,9 +1501,10 @@ class PurchoonyRepository extends ChangeNotifier {
       } catch (_) {}
     }
 
-    if (!_disposed) {
+    if (notify && !_disposed) {
       notifyListeners();
     }
+    return account;
   }
 
   void setUserLocation(UserLocation location) {
@@ -1246,7 +1524,8 @@ class PurchoonyRepository extends ChangeNotifier {
   /// from the customer's active location (GPS or manual pin).
   List<KiranaShop> get nearbyShopsSorted {
     final withDist = shops.map((shop) {
-      final km = shop.distanceKmFrom(userLocation.latitude, userLocation.longitude);
+      final km =
+          shop.distanceKmFrom(userLocation.latitude, userLocation.longitude);
       return (shop: shop, km: km);
     }).where((entry) {
       if (maxRadiusKm <= 0) return true;
@@ -1420,8 +1699,7 @@ class PurchoonyRepository extends ChangeNotifier {
   Future<ShopOnboardingStatus> refreshShopOnboardingStatus() async {
     if (isSupabaseAuthMode) {
       final restored = await _authDataSource.restoreSession();
-      if (restored != null &&
-          !restored.isExpiredAt(DateTime.now().toUtc())) {
+      if (restored != null && !restored.isExpiredAt(DateTime.now().toUtc())) {
         await _hydrateSupabaseIdentity(restored);
       } else if (_authDataSource.isSessionExpired) {
         await _authDataSource.signOut();
@@ -1450,6 +1728,7 @@ class PurchoonyRepository extends ChangeNotifier {
       final existing = shops.where((s) => s.id == record!.ownedShopId);
       if (existing.isNotEmpty) {
         ownedShopId = existing.first.id;
+        req.approvedShopId = existing.first.id;
         req.status = ShopOnboardingStatus.approved;
         return existing.first;
       }
@@ -1467,6 +1746,7 @@ class PurchoonyRepository extends ChangeNotifier {
       latitude: req.latitude,
       longitude: req.longitude,
     );
+    req.approvedShopId = shop.id;
     req.status = ShopOnboardingStatus.approved;
     req.reviewedAt = DateTime.now();
     req.adminNotes = 'Approved in background review.';
@@ -1476,7 +1756,8 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     pushNotification(
       title: '${shop.name} approved & onboarded',
-      body: 'Your store is now live for nearby customers in ${shop.areaColony}.',
+      body:
+          'Your store is now live for nearby customers in ${shop.areaColony}.',
     );
     _schedulePersist();
     notifyListeners();
@@ -1486,9 +1767,11 @@ class PurchoonyRepository extends ChangeNotifier {
   List<ShopOnboardingRequest> get allOnboardingRequests =>
       _onboardingByOwnerId.values.toList();
 
-  Future<void> adminApproveShopRequest(String requestId, {String? adminNotes}) async {
+  Future<void> adminApproveShopRequest(String requestId,
+      {String? adminNotes}) async {
     if (isSupabaseAuthMode && !canAccessAdminPanel) {
-      throw StateError('Admin authorization required to approve shop requests.');
+      throw StateError(
+          'Admin authorization required to approve shop requests.');
     }
     ShopOnboardingRequest? targetReq;
     for (final req in _onboardingByOwnerId.values) {
@@ -1509,6 +1792,7 @@ class PurchoonyRepository extends ChangeNotifier {
     }
     if (ownerRecord?.ownedShopId != null &&
         shops.any((s) => s.id == ownerRecord!.ownedShopId)) {
+      targetReq.approvedShopId = ownerRecord!.ownedShopId;
       targetReq.status = ShopOnboardingStatus.approved;
       targetReq.reviewedAt ??= DateTime.now();
       targetReq.adminNotes ??= adminNotes ?? 'Approved via Local Admin Panel.';
@@ -1531,12 +1815,17 @@ class PurchoonyRepository extends ChangeNotifier {
       longitude: targetReq.longitude,
     );
 
+    targetReq.approvedShopId = shop.id;
     targetReq.status = ShopOnboardingStatus.approved;
     targetReq.reviewedAt = DateTime.now();
     targetReq.adminNotes = adminNotes ?? 'Approved via Local Admin Panel.';
 
     if (ownerRecord != null) {
       ownerRecord.ownedShopId = shop.id;
+    }
+    if (currentAccount?.id == targetReq.ownerId) {
+      ownedShopId = shop.id;
+      activeShopId = shop.id;
     }
 
     pushNotification(
@@ -1563,7 +1852,8 @@ class PurchoonyRepository extends ChangeNotifier {
 
     targetReq.status = ShopOnboardingStatus.rejected;
     targetReq.reviewedAt = DateTime.now();
-    targetReq.adminNotes = notes ?? 'Application rejected. Please update details.';
+    targetReq.adminNotes =
+        notes ?? 'Application rejected. Please update details.';
 
     pushNotification(
       title: '${targetReq.shopName} application rejected',
@@ -1595,7 +1885,8 @@ class PurchoonyRepository extends ChangeNotifier {
       ownerName: ownerName,
       phone: phone,
       streetLandmark: streetLandmark,
-      areaColony: (area != null && area.trim().isNotEmpty) ? area.trim() : areaColony,
+      areaColony:
+          (area != null && area.trim().isNotEmpty) ? area.trim() : areaColony,
       walkDistanceLabel: 'Location saved',
       openTime: openTime,
       closeTime: closeTime,
@@ -1924,20 +2215,23 @@ class PurchoonyRepository extends ChangeNotifier {
     bool changed = false;
 
     for (final rawProduct in incoming) {
-      final existingIdx = masterProducts.indexWhere((p) => p.id == rawProduct.id);
+      final existingIdx =
+          masterProducts.indexWhere((p) => p.id == rawProduct.id);
       final existing = existingIdx != -1 ? masterProducts[existingIdx] : null;
       final existingBarcode = existing?.barcode;
       final existingImages = existing?.images ?? const <MasterProductImage>[];
       final preserveImages =
           rawProduct.images.isEmpty && existingImages.isNotEmpty;
-      final product = ((rawProduct.barcode == null || rawProduct.barcode!.isEmpty) &&
+      final product = ((rawProduct.barcode == null ||
+                      rawProduct.barcode!.isEmpty) &&
                   existingBarcode != null &&
                   existingBarcode.isNotEmpty) ||
               preserveImages
           ? rawProduct.copyWith(
-              barcode: (rawProduct.barcode == null || rawProduct.barcode!.isEmpty)
-                  ? existingBarcode
-                  : rawProduct.barcode,
+              barcode:
+                  (rawProduct.barcode == null || rawProduct.barcode!.isEmpty)
+                      ? existingBarcode
+                      : rawProduct.barcode,
               images: preserveImages ? existingImages : null,
             )
           : rawProduct;
@@ -1971,18 +2265,18 @@ class PurchoonyRepository extends ChangeNotifier {
           final invBarcode = invItem.product.barcode;
           final invImages = invItem.product.images;
           final keepInvImages = product.images.isEmpty && invImages.isNotEmpty;
-          final mergedForShop =
-              ((product.barcode == null || product.barcode!.isEmpty) &&
-                          invBarcode != null &&
-                          invBarcode.isNotEmpty) ||
-                      keepInvImages
-                  ? product.copyWith(
-                      barcode: (product.barcode == null || product.barcode!.isEmpty)
-                          ? invBarcode
-                          : product.barcode,
-                      images: keepInvImages ? invImages : null,
-                    )
-                  : product;
+          final mergedForShop = ((product.barcode == null ||
+                          product.barcode!.isEmpty) &&
+                      invBarcode != null &&
+                      invBarcode.isNotEmpty) ||
+                  keepInvImages
+              ? product.copyWith(
+                  barcode: (product.barcode == null || product.barcode!.isEmpty)
+                      ? invBarcode
+                      : product.barcode,
+                  images: keepInvImages ? invImages : null,
+                )
+              : product;
           shopInv[invIdx] = ShopInventoryItem(
             shopId: invItem.shopId,
             product: mergedForShop,
@@ -2062,7 +2356,8 @@ class PurchoonyRepository extends ChangeNotifier {
         (i) => i.shopId == canonicalShop.id && i.product.id == productId,
       );
       if (match.isEmpty) {
-        throw StateError('Product $productId does not belong to shop inventory.');
+        throw StateError(
+            'Product $productId does not belong to shop inventory.');
       }
       final invItem = match.first;
       if (!invItem.isStocked) {
@@ -2319,7 +2614,8 @@ class PurchoonyRepository extends ChangeNotifier {
     order.logs.add(
       OrderStatusLog(
         status: OrderStatus.outForDelivery,
-        note: 'Bag packed and out for local delivery (${order.assignedHelper}).',
+        note:
+            'Bag packed and out for local delivery (${order.assignedHelper}).',
         timestamp: DateTime.now(),
       ),
     );
@@ -2400,7 +2696,8 @@ class PurchoonyRepository extends ChangeNotifier {
     final targetCart = <String, int>{};
     final inv = inventoryForShop(pastOrder.shopId);
     for (final item in pastOrder.items) {
-      final available = inv.where((i) => i.product.id == item.productId && i.isStocked);
+      final available =
+          inv.where((i) => i.product.id == item.productId && i.isStocked);
       if (available.isNotEmpty) {
         targetCart[item.productId] = item.quantity;
       }
@@ -2420,7 +2717,8 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   /// Looks up a packaged shop inventory item by its EAN-13/UPC barcode.
-  ShopInventoryItem? findInventoryItemByBarcode(String shopId, String rawBarcode) {
+  ShopInventoryItem? findInventoryItemByBarcode(
+      String shopId, String rawBarcode) {
     final code = rawBarcode.trim();
     if (code.isEmpty) return null;
     final inv = inventoryForShop(shopId);
@@ -2466,7 +2764,8 @@ class PurchoonyRepository extends ChangeNotifier {
     final targetCart = <String, int>{};
     final inv = inventoryForShop(shop.id);
     for (final item in basket.items) {
-      final stocked = inv.where((i) => i.product.id == item.productId && i.isStocked);
+      final stocked =
+          inv.where((i) => i.product.id == item.productId && i.isStocked);
       if (stocked.isNotEmpty) {
         targetCart[item.productId] = item.quantity;
       }
@@ -2479,7 +2778,8 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   void saveCurrentCartAsBasket(String name, {String? shopId}) {
-    final targetShopId = shopId ?? (activeCartShopIds.isNotEmpty ? activeCartShopIds.first : null);
+    final targetShopId = shopId ??
+        (activeCartShopIds.isNotEmpty ? activeCartShopIds.first : null);
     if (targetShopId == null) return;
     final shopCart = cartForShop(targetShopId);
     if (shopCart.isEmpty) return;
@@ -2512,7 +2812,8 @@ class PurchoonyRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  void settleKhataPayment(double amount, {String note = 'Cash settled at shop counter'}) {
+  void settleKhataPayment(double amount,
+      {String note = 'Cash settled at shop counter'}) {
     if (amount <= 0) return;
     khataEntries.insert(
       0,
@@ -2599,7 +2900,8 @@ class PurchoonyRepository extends ChangeNotifier {
           ? item.product.category == filterValue
           : item.product.brand == filterValue;
       if (!matches) continue;
-      final next = isPercent ? item.price * (1 + amount / 100.0) : item.price + amount;
+      final next =
+          isPercent ? item.price * (1 + amount / 100.0) : item.price + amount;
       if (!next.isFinite) continue;
       item.price = next < 1 ? 1 : next.roundToDouble();
       updated++;
@@ -2641,20 +2943,26 @@ class PurchoonyRepository extends ChangeNotifier {
   String buildDailyCashSummaryCsv(String shopId) {
     final shopOrders = orders.where((o) => o.shopId == shopId).toList();
     final closedCod = shopOrders
-        .where((o) => o.status == OrderStatus.closed && o.paymentMethod == PaymentMethod.cod)
+        .where((o) =>
+            o.status == OrderStatus.closed &&
+            o.paymentMethod == PaymentMethod.cod)
         .fold<double>(0, (s, o) => s + o.adjustedTotal);
     final closedKhata = shopOrders
-        .where((o) => o.status == OrderStatus.closed && o.paymentMethod == PaymentMethod.khata)
+        .where((o) =>
+            o.status == OrderStatus.closed &&
+            o.paymentMethod == PaymentMethod.khata)
         .fold<double>(0, (s, o) => s + o.adjustedTotal);
     final pendingHelperCash = shopOrders
         .where((o) =>
-            (o.status == OrderStatus.outForDelivery || o.status == OrderStatus.delivered) &&
+            (o.status == OrderStatus.outForDelivery ||
+                o.status == OrderStatus.delivered) &&
             o.paymentMethod == PaymentMethod.cod &&
             !o.cashCollected)
         .fold<double>(0, (s, o) => s + o.adjustedTotal);
 
     final buf = StringBuffer()
-      ..writeln('Order,Customer,Status,Payment,Slot,Helper,Total (INR),Cash Settled');
+      ..writeln(
+          'Order,Customer,Status,Payment,Slot,Helper,Total (INR),Cash Settled');
     for (final o in shopOrders) {
       buf.writeln(
         '${o.orderCode},"${o.customerName}",${o.status.dbValue},${o.paymentMethod.name},${o.deliverySlot.name},"${o.assignedHelper}",${o.adjustedTotal.round()},${o.cashCollected ? "Yes" : "No"}',
@@ -2701,7 +3009,13 @@ class PurchoonyRepository extends ChangeNotifier {
         openTime: '7:00 AM',
         closeTime: '10:00 PM',
         minOrderAmount: 100,
-        categories: ['Atta & Rice', 'Dal & Pulses', 'Oil & Ghee', 'Dairy', 'Spices & Staples'],
+        categories: [
+          'Atta & Rice',
+          'Dal & Pulses',
+          'Oil & Ghee',
+          'Dairy',
+          'Spices & Staples'
+        ],
         latitude: 12.9729,
         longitude: 77.6424,
         storefrontPhoto: 'assets/products/oil.jpg',
@@ -2733,7 +3047,14 @@ class PurchoonyRepository extends ChangeNotifier {
         openTime: '7:30 AM',
         closeTime: '10:30 PM',
         minOrderAmount: 150,
-        categories: ['Atta & Rice', 'Dal & Pulses', 'Oil & Ghee', 'Dairy', 'Spices & Staples', 'Snacks'],
+        categories: [
+          'Atta & Rice',
+          'Dal & Pulses',
+          'Oil & Ghee',
+          'Dairy',
+          'Spices & Staples',
+          'Snacks'
+        ],
         latitude: 12.9688,
         longitude: 77.6441,
         storefrontPhoto: 'assets/products/rice.jpg',
@@ -2744,7 +3065,8 @@ class PurchoonyRepository extends ChangeNotifier {
     final lowStockIds = {'p1', 'p3', 'p7', 'p11'};
     final looseIds = {'p2', 'p3', 'p10'};
     _inventories['shop-1'] = masterProducts.map((p) {
-      final stocked = !['p5', 'p12'].contains(p.id); // Does not keep Fortune Oil or Parle-G
+      final stocked =
+          !['p5', 'p12'].contains(p.id); // Does not keep Fortune Oil or Parle-G
       return ShopInventoryItem(
         shopId: 'shop-1',
         product: p,
@@ -2783,26 +3105,68 @@ class PurchoonyRepository extends ChangeNotifier {
         id: 'b-1',
         name: 'Monthly Family Essentials',
         items: [
-          SavedBasketItem(productId: 'p1', productName: 'Aashirvaad Atta', packSize: '5 kg', quantity: 1, price: 245),
-          SavedBasketItem(productId: 'p3', productName: 'Toor Dal', packSize: '1 kg', quantity: 1, price: 162),
-          SavedBasketItem(productId: 'p7', productName: 'Nandini Milk', packSize: '500 ml', quantity: 2, price: 24),
-          SavedBasketItem(productId: 'p9', productName: 'Tata Salt', packSize: '1 kg', quantity: 1, price: 28),
+          SavedBasketItem(
+              productId: 'p1',
+              productName: 'Aashirvaad Atta',
+              packSize: '5 kg',
+              quantity: 1,
+              price: 245),
+          SavedBasketItem(
+              productId: 'p3',
+              productName: 'Toor Dal',
+              packSize: '1 kg',
+              quantity: 1,
+              price: 162),
+          SavedBasketItem(
+              productId: 'p7',
+              productName: 'Nandini Milk',
+              packSize: '500 ml',
+              quantity: 2,
+              price: 24),
+          SavedBasketItem(
+              productId: 'p9',
+              productName: 'Tata Salt',
+              packSize: '1 kg',
+              quantity: 1,
+              price: 28),
         ],
       ),
       SavedBasket(
         id: 'b-2',
         name: 'Weekly Morning Refill',
         items: [
-          SavedBasketItem(productId: 'p7', productName: 'Nandini Milk', packSize: '500 ml', quantity: 3, price: 24),
-          SavedBasketItem(productId: 'p8', productName: 'Amul Butter', packSize: '100 g', quantity: 1, price: 58),
+          SavedBasketItem(
+              productId: 'p7',
+              productName: 'Nandini Milk',
+              packSize: '500 ml',
+              quantity: 3,
+              price: 24),
+          SavedBasketItem(
+              productId: 'p8',
+              productName: 'Amul Butter',
+              packSize: '100 g',
+              quantity: 1,
+              price: 58),
         ],
       ),
     ]);
 
     khataEntries.addAll(const [
-      KhataEntry(id: 'kh-1', dateLabel: 'Dec 24', description: 'Order #PC-1028 · Monthly ration', amount: 890),
-      KhataEntry(id: 'kh-2', dateLabel: 'Dec 28', description: 'Order #PC-1035 · Dairy & staples', amount: 350),
-      KhataEntry(id: 'kh-3', dateLabel: 'Dec 29', description: 'Cash settled at shop counter', amount: -500),
+      KhataEntry(
+          id: 'kh-1',
+          dateLabel: 'Dec 24',
+          description: 'Order #PC-1028 · Monthly ration',
+          amount: 890),
+      KhataEntry(
+          id: 'kh-2',
+          dateLabel: 'Dec 28',
+          description: 'Order #PC-1035 · Dairy & staples',
+          amount: 350),
+      KhataEntry(
+          id: 'kh-3',
+          dateLabel: 'Dec 29',
+          description: 'Cash settled at shop counter',
+          amount: -500),
     ]);
 
     final now = DateTime.now();
@@ -2838,7 +3202,14 @@ class PurchoonyRepository extends ChangeNotifier {
         status: OrderStatus.missingItemAlert,
         placedAt: now.subtract(const Duration(minutes: 18)),
         items: [
-          OrderItem(id: 'oi-1', productId: 'p1', productName: 'Aashirvaad Atta', packSize: '5 kg', unitPrice: 245, quantity: 1, availability: ItemAvailability.available),
+          OrderItem(
+              id: 'oi-1',
+              productId: 'p1',
+              productName: 'Aashirvaad Atta',
+              packSize: '5 kg',
+              unitPrice: 245,
+              quantity: 1,
+              availability: ItemAvailability.available),
           OrderItem(
             id: 'oi-2',
             productId: 'p2',
@@ -2849,11 +3220,25 @@ class PurchoonyRepository extends ChangeNotifier {
             availability: ItemAvailability.missing,
             missingStage: MissingStage.review,
           ),
-          OrderItem(id: 'oi-3', productId: 'p7', productName: 'Nandini Milk', packSize: '500 ml', unitPrice: 24, quantity: 1, availability: ItemAvailability.available),
+          OrderItem(
+              id: 'oi-3',
+              productId: 'p7',
+              productName: 'Nandini Milk',
+              packSize: '500 ml',
+              unitPrice: 24,
+              quantity: 1,
+              availability: ItemAvailability.available),
         ],
         logs: [
-          OrderStatusLog(status: OrderStatus.placed, note: 'Order sent to Sri Lakshmi Provision Store.', timestamp: now.subtract(const Duration(minutes: 18))),
-          OrderStatusLog(status: OrderStatus.missingItemAlert, note: 'Sona Masoori Rice is out of stock. Waiting for your confirmation.', timestamp: now.subtract(const Duration(minutes: 12))),
+          OrderStatusLog(
+              status: OrderStatus.placed,
+              note: 'Order sent to Sri Lakshmi Provision Store.',
+              timestamp: now.subtract(const Duration(minutes: 18))),
+          OrderStatusLog(
+              status: OrderStatus.missingItemAlert,
+              note:
+                  'Sona Masoori Rice is out of stock. Waiting for your confirmation.',
+              timestamp: now.subtract(const Duration(minutes: 12))),
         ],
       ),
       // Packing order for shopkeeper demo
@@ -2869,12 +3254,32 @@ class PurchoonyRepository extends ChangeNotifier {
         status: OrderStatus.packing,
         placedAt: now.subtract(const Duration(minutes: 30)),
         items: [
-          OrderItem(id: 'oi-4', productId: 'p3', productName: 'Toor Dal', packSize: '1 kg', unitPrice: 162, quantity: 1, availability: ItemAvailability.available),
-          OrderItem(id: 'oi-5', productId: 'p9', productName: 'Tata Salt', packSize: '1 kg', unitPrice: 28, quantity: 2, availability: ItemAvailability.available),
+          OrderItem(
+              id: 'oi-4',
+              productId: 'p3',
+              productName: 'Toor Dal',
+              packSize: '1 kg',
+              unitPrice: 162,
+              quantity: 1,
+              availability: ItemAvailability.available),
+          OrderItem(
+              id: 'oi-5',
+              productId: 'p9',
+              productName: 'Tata Salt',
+              packSize: '1 kg',
+              unitPrice: 28,
+              quantity: 2,
+              availability: ItemAvailability.available),
         ],
         logs: [
-          OrderStatusLog(status: OrderStatus.placed, note: 'Order placed.', timestamp: now.subtract(const Duration(minutes: 30))),
-          OrderStatusLog(status: OrderStatus.packing, note: 'Accepted and packing started.', timestamp: now.subtract(const Duration(minutes: 22))),
+          OrderStatusLog(
+              status: OrderStatus.placed,
+              note: 'Order placed.',
+              timestamp: now.subtract(const Duration(minutes: 30))),
+          OrderStatusLog(
+              status: OrderStatus.packing,
+              note: 'Accepted and packing started.',
+              timestamp: now.subtract(const Duration(minutes: 22))),
         ],
       ),
       // Closed order for Cash History & Reorder demo
@@ -2893,12 +3298,32 @@ class PurchoonyRepository extends ChangeNotifier {
         closedAt: now.subtract(const Duration(hours: 1, minutes: 28)),
         deliveryRating: 5,
         items: [
-          OrderItem(id: 'oi-6', productId: 'p1', productName: 'Aashirvaad Atta', packSize: '5 kg', unitPrice: 245, quantity: 1, availability: ItemAvailability.available),
-          OrderItem(id: 'oi-7', productId: 'p6', productName: 'Sunpure Sunflower Oil', packSize: '1 L', unitPrice: 142, quantity: 1, availability: ItemAvailability.available),
+          OrderItem(
+              id: 'oi-6',
+              productId: 'p1',
+              productName: 'Aashirvaad Atta',
+              packSize: '5 kg',
+              unitPrice: 245,
+              quantity: 1,
+              availability: ItemAvailability.available),
+          OrderItem(
+              id: 'oi-7',
+              productId: 'p6',
+              productName: 'Sunpure Sunflower Oil',
+              packSize: '1 L',
+              unitPrice: 142,
+              quantity: 1,
+              availability: ItemAvailability.available),
         ],
         logs: [
-          OrderStatusLog(status: OrderStatus.placed, note: 'Order placed.', timestamp: now.subtract(const Duration(hours: 2))),
-          OrderStatusLog(status: OrderStatus.closed, note: 'Paid cash and closed by customer.', timestamp: now.subtract(const Duration(hours: 1, minutes: 28))),
+          OrderStatusLog(
+              status: OrderStatus.placed,
+              note: 'Order placed.',
+              timestamp: now.subtract(const Duration(hours: 2))),
+          OrderStatusLog(
+              status: OrderStatus.closed,
+              note: 'Paid cash and closed by customer.',
+              timestamp: now.subtract(const Duration(hours: 1, minutes: 28))),
         ],
       ),
     ]);
@@ -2970,7 +3395,13 @@ class PurchoonyRepository extends ChangeNotifier {
       openTime: '7:00 AM',
       closeTime: '10:00 PM',
       minOrderAmount: 100,
-      categories: const ['Atta & Rice', 'Dal & Pulses', 'Oil & Ghee', 'Dairy', 'Spices & Staples'],
+      categories: const [
+        'Atta & Rice',
+        'Dal & Pulses',
+        'Oil & Ghee',
+        'Dairy',
+        'Spices & Staples'
+      ],
       latitude: 12.9729,
       longitude: 77.6424,
       status: ShopOnboardingStatus.approved,

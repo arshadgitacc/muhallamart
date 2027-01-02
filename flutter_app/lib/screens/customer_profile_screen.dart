@@ -150,13 +150,15 @@ class CustomerProfileScreen extends StatelessWidget {
                       subtitle: Text('Cash on Delivery (Default)'),
                       leading: Icon(Icons.payments_outlined, color: PurchoonyColors.brandGreen),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.storefront_outlined, color: PurchoonyColors.brandGreen),
-                      title: const Text('Switch to Shop Owner Mode'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: onSwitchToShopMode,
-                    ),
+                    if (repo.canSwitchRole) ...[
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.storefront_outlined, color: PurchoonyColors.brandGreen),
+                        title: const Text('Switch to Shop Owner Mode'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: onSwitchToShopMode,
+                      ),
+                    ],
                     const Divider(height: 1),
                     ListTile(
                       leading: const Icon(Icons.logout_rounded, color: Color(0xFFB91C1C)),

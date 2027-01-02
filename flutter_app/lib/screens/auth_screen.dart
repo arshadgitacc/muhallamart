@@ -7,16 +7,24 @@ import '../models/models.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 
-enum _AuthView { login, signUp, verifyOtp, forgotPassword }
+enum _AuthView { login, signUp, verifyOtp, forgotPassword, setNewPassword }
 
-/// Email-based Authentication screen for both Customers and Shopkeepers:
-/// - Sign In (Password or Email OTP)
-/// - Sign Up (Customer or Shop Owner) + 6-digit Email OTP Verification
-/// - Forgot Password (Email -> 6-digit OTP -> New Password)
+/// Email & Password Authentication screen with role-based login portals:
+/// - Sign In: Customer Login, Shopkeeper Login, Admin Login (password only;
+///   never sends Email OTP for normal login)
+/// - Sign Up: Customer or Shop Owner registration with strong password
+///   validation + dedicated 6-digit Email OTP verification (`OtpType.signup`)
+/// - Forgot Password & Password Recovery (recovery email / recovery OTP /
+///   recovery link session update with confirm password)
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, required this.repo});
+  const AuthScreen({
+    super.key,
+    required this.repo,
+    this.initialPasswordRecoveryMode = false,
+  });
 
   final PurchoonyRepository repo;
+  final bool initialPasswordRecoveryMode;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -24,12 +32,14 @@ class AuthScreen extends StatefulWidget {
 
 class _AuthScreenState extends State<AuthScreen> {
   _AuthView _view = _AuthView.login;
+  AppUserRole _loginPortal = AppUserRole.customer;
   UserRole _signUpRole = UserRole.customer;
 
   final _loginFormKey = GlobalKey<FormState>();
   final _signUpFormKey = GlobalKey<FormState>();
   final _otpFormKey = GlobalKey<FormState>();
   final _forgotFormKey = GlobalKey<FormState>();
+  final _newPasswordFormKey = GlobalKey<FormState>();
 
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
@@ -39,11 +49,13 @@ class _AuthScreenState extends State<AuthScreen> {
   late final TextEditingController _areaCtrl;
   final _otpCtrl = TextEditingController();
   final _newPasswordCtrl = TextEditingController();
+  final _confirmNewPasswordCtrl = TextEditingController();
 
   bool _obscurePassword = true;
+  bool _obscureConfirmPassword = true;
   bool _obscureNewPassword = true;
-  bool _loginWithOtpMode = false;
-  bool _recoveryOtpSent = false;
+  bool _obscureConfirmNewPassword = true;
+  bool _recoveryEmailSent = false;
   bool _isBusy = false;
 
   EmailOtpPurpose _otpPurpose = EmailOtpPurpose.signup;
@@ -63,8 +75,22 @@ class _AuthScreenState extends State<AuthScreen> {
   void initState() {
     super.initState();
     _areaCtrl = TextEditingController(text: widget.repo.areaColony);
-    if (_isSupabaseAuth) {
-      _loginWithOtpMode = true;
+    if (widget.initialPasswordRecoveryMode ||
+        widget.repo.isPasswordRecoveryPending) {
+      _view = _AuthView.setNewPassword;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AuthScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((widget.initialPasswordRecoveryMode ||
+            widget.repo.isPasswordRecoveryPending) &&
+        _view != _AuthView.setNewPassword) {
+      setState(() {
+        _view = _AuthView.setNewPassword;
+        _errorText = null;
+      });
     }
   }
 
@@ -79,12 +105,14 @@ class _AuthScreenState extends State<AuthScreen> {
     _areaCtrl.dispose();
     _otpCtrl.dispose();
     _newPasswordCtrl.dispose();
+    _confirmNewPasswordCtrl.dispose();
     super.dispose();
   }
 
-  void _startCooldown([int seconds = 30]) {
+  void _startCooldown([int? seconds]) {
+    final duration = seconds ?? _defaultResendCooldownSeconds;
     _cooldownTimer?.cancel();
-    setState(() => _resendCooldown = seconds);
+    setState(() => _resendCooldown = duration);
     _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
@@ -105,8 +133,19 @@ class _AuthScreenState extends State<AuthScreen> {
       _errorText = null;
       _infoText = null;
       if (next != _AuthView.forgotPassword) {
-        _recoveryOtpSent = false;
+        _recoveryEmailSent = false;
       }
+      if (next == _AuthView.signUp && _loginPortal == AppUserRole.admin) {
+        _loginPortal = AppUserRole.customer;
+      }
+    });
+  }
+
+  void _selectLoginPortal(AppUserRole portal) {
+    setState(() {
+      _loginPortal = portal;
+      _errorText = null;
+      _infoText = null;
     });
   }
 
@@ -114,6 +153,28 @@ class _AuthScreenState extends State<AuthScreen> {
     final digits = input.replaceAll(RegExp(r'\D'), '');
     if (digits.length == 10) return '+91$digits';
     return '+$digits';
+  }
+
+  String get _portalHeading {
+    switch (_loginPortal) {
+      case AppUserRole.customer:
+        return 'Customer Login';
+      case AppUserRole.shopkeeper:
+        return 'Shopkeeper Login';
+      case AppUserRole.admin:
+        return 'Admin Login';
+    }
+  }
+
+  String get _portalSubtitle {
+    switch (_loginPortal) {
+      case AppUserRole.customer:
+        return 'Sign in with your email and password to order from nearby kiranas.';
+      case AppUserRole.shopkeeper:
+        return 'Sign in to manage your store, inventory, and COD orders.';
+      case AppUserRole.admin:
+        return 'Authorised administrator accounts only. Admin access is verified server-side.';
+    }
   }
 
   Future<void> _handleLogin() async {
@@ -127,39 +188,20 @@ class _AuthScreenState extends State<AuthScreen> {
 
     try {
       final email = _emailCtrl.text.trim().toLowerCase();
-      if (_isSupabaseAuth || _loginWithOtpMode) {
-        final res = _isSupabaseAuth
-            ? await widget.repo.sendPasswordlessEmailOtp(email: email)
-            : await widget.repo.sendEmailLoginOtp(email);
-        if (!mounted) return;
-        if (!res.success) {
-          setState(() => _errorText = res.message);
-          return;
-        }
-        setState(() {
-          _pendingEmail = email;
-          _otpPurpose = EmailOtpPurpose.login;
-          _demoOtpHint = _showDemoControls ? res.demoOtpCode : null;
-          _otpCtrl.clear();
-          _infoText = res.message;
-          _view = _AuthView.verifyOtp;
-        });
-        _startCooldown(_defaultResendCooldownSeconds);
-        return;
-      }
-
       final res = await widget.repo.loginWithEmail(
         email: email,
         password: _passwordCtrl.text,
+        expectedLoginPortal: _loginPortal,
       );
       if (!mounted) return;
-      if (res.requiresOtp) {
+      if (res.requiresEmailVerification || res.requiresOtp) {
         setState(() {
           _pendingEmail = email;
           _otpPurpose = EmailOtpPurpose.signup;
-          _demoOtpHint = res.demoOtpCode;
+          _demoOtpHint = _showDemoControls ? res.demoOtpCode : null;
           _otpCtrl.clear();
           _infoText = res.message;
+          _errorText = null;
           _view = _AuthView.verifyOtp;
         });
         _startCooldown();
@@ -184,23 +226,14 @@ class _AuthScreenState extends State<AuthScreen> {
 
     try {
       final email = _emailCtrl.text.trim().toLowerCase();
-      final res = _isSupabaseAuth
-          ? await widget.repo.sendPasswordlessEmailOtp(
-              email: email,
-              fullName: _nameCtrl.text.trim(),
-              phone: _normalizePhone(_phoneCtrl.text),
-              areaColony: _areaCtrl.text.trim(),
-              role: _signUpRole,
-              shouldCreateUser: true,
-            )
-          : await widget.repo.signUpWithEmail(
-              email: email,
-              password: _passwordCtrl.text,
-              fullName: _nameCtrl.text.trim(),
-              phone: _normalizePhone(_phoneCtrl.text),
-              areaColony: _areaCtrl.text.trim(),
-              role: _signUpRole,
-            );
+      final res = await widget.repo.signUpWithEmail(
+        email: email,
+        password: _passwordCtrl.text,
+        fullName: _nameCtrl.text.trim(),
+        phone: _normalizePhone(_phoneCtrl.text),
+        areaColony: _areaCtrl.text.trim(),
+        role: _signUpRole,
+      );
       if (!mounted) return;
       if (!res.success) {
         setState(() => _errorText = res.message);
@@ -209,14 +242,13 @@ class _AuthScreenState extends State<AuthScreen> {
       if (res.requiresOtp) {
         setState(() {
           _pendingEmail = email;
-          _otpPurpose =
-              _isSupabaseAuth ? EmailOtpPurpose.login : EmailOtpPurpose.signup;
+          _otpPurpose = EmailOtpPurpose.signup;
           _demoOtpHint = _showDemoControls ? res.demoOtpCode : null;
           _otpCtrl.clear();
           _infoText = res.message;
           _view = _AuthView.verifyOtp;
         });
-        _startCooldown(_defaultResendCooldownSeconds);
+        _startCooldown();
       }
     } finally {
       if (mounted) setState(() => _isBusy = false);
@@ -265,7 +297,7 @@ class _AuthScreenState extends State<AuthScreen> {
           _demoOtpHint = _showDemoControls ? res.demoOtpCode : null;
           _infoText = res.message;
         });
-        _startCooldown(_defaultResendCooldownSeconds);
+        _startCooldown();
       } else {
         setState(() => _errorText = res.message);
       }
@@ -285,7 +317,7 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
-      if (!_recoveryOtpSent) {
+      if (!_recoveryEmailSent) {
         final res = await widget.repo.sendForgotPasswordOtp(email);
         if (!mounted) return;
         if (!res.success) {
@@ -293,11 +325,12 @@ class _AuthScreenState extends State<AuthScreen> {
           return;
         }
         setState(() {
-          _recoveryOtpSent = true;
+          _recoveryEmailSent = true;
           _pendingEmail = email;
-          _demoOtpHint = res.demoOtpCode;
+          _demoOtpHint = _showDemoControls ? res.demoOtpCode : null;
           _otpCtrl.clear();
           _newPasswordCtrl.clear();
+          _confirmNewPasswordCtrl.clear();
           _infoText = res.message;
         });
         _startCooldown();
@@ -314,9 +347,11 @@ class _AuthScreenState extends State<AuthScreen> {
         }
         setState(() {
           _view = _AuthView.login;
-          _recoveryOtpSent = false;
+          _recoveryEmailSent = false;
           _demoOtpHint = null;
           _passwordCtrl.clear();
+          _newPasswordCtrl.clear();
+          _confirmNewPasswordCtrl.clear();
           _infoText = res.message;
         });
       }
@@ -325,7 +360,36 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  Future<void> _quickDemoSignIn(String email) async {
+  Future<void> _handleCompleteRecoveryPassword() async {
+    if (!_newPasswordFormKey.currentState!.validate() || _isBusy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _isBusy = true;
+      _errorText = null;
+      _infoText = null;
+    });
+
+    try {
+      final res =
+          await widget.repo.completePasswordRecovery(_newPasswordCtrl.text);
+      if (!mounted) return;
+      if (!res.success) {
+        setState(() => _errorText = res.message);
+        return;
+      }
+      setState(() {
+        _view = _AuthView.login;
+        _passwordCtrl.clear();
+        _newPasswordCtrl.clear();
+        _confirmNewPasswordCtrl.clear();
+        _infoText = res.message;
+      });
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _quickDemoSignIn(String email, AppUserRole portal) async {
     if (_isBusy) return;
     setState(() {
       _isBusy = true;
@@ -336,6 +400,7 @@ class _AuthScreenState extends State<AuthScreen> {
       final result = await widget.repo.loginWithEmail(
         email: email,
         password: 'Password@1',
+        expectedLoginPortal: portal,
       );
       if (!mounted || result.success) return;
       setState(() {
@@ -348,6 +413,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final allowSignUpTab =
+        _view == _AuthView.signUp || _loginPortal != AppUserRole.admin;
+
     return Scaffold(
       backgroundColor: PurchoonyColors.canvas,
       body: SafeArea(
@@ -380,7 +448,8 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 22),
 
-                  if (_view == _AuthView.login || _view == _AuthView.signUp)
+                  if ((_view == _AuthView.login || _view == _AuthView.signUp) &&
+                      allowSignUpTab)
                     Container(
                       padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(
@@ -412,7 +481,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     const SizedBox(height: 14),
                     _BannerCard(
                       message: widget.repo.authNoticeMessage!,
-                      isError: true,
+                      isError: _view != _AuthView.setNewPassword,
                     ),
                   ],
                   if (_errorText != null) ...[
@@ -435,8 +504,10 @@ class _AuthScreenState extends State<AuthScreen> {
                   if (_view == _AuthView.login) _buildLoginCard(),
                   if (_view == _AuthView.signUp) _buildSignUpCard(),
                   if (_view == _AuthView.verifyOtp) _buildVerifyOtpCard(),
-                  if (_view == _AuthView.forgotPassword && !_isSupabaseAuth)
+                  if (_view == _AuthView.forgotPassword)
                     _buildForgotPasswordCard(),
+                  if (_view == _AuthView.setNewPassword)
+                    _buildSetNewPasswordCard(),
 
                   if (_showDemoControls &&
                       (_view == _AuthView.login || _view == _AuthView.signUp)) ...[
@@ -467,25 +538,37 @@ class _AuthScreenState extends State<AuthScreen> {
                               OutlinedButton(
                                 onPressed: _isBusy
                                     ? null
-                                    : () => _quickDemoSignIn('ramesh@purchoony.in'),
+                                    : () => _quickDemoSignIn(
+                                          'ramesh@purchoony.in',
+                                          AppUserRole.customer,
+                                        ),
                                 child: const Text('Customer'),
                               ),
                               OutlinedButton(
                                 onPressed: _isBusy
                                     ? null
-                                    : () => _quickDemoSignIn('newshop@purchoony.in'),
+                                    : () => _quickDemoSignIn(
+                                          'newshop@purchoony.in',
+                                          AppUserRole.shopkeeper,
+                                        ),
                                 child: const Text('New Shop (Onboarding)'),
                               ),
                               OutlinedButton(
                                 onPressed: _isBusy
                                     ? null
-                                    : () => _quickDemoSignIn('lakshmi@purchoony.in'),
+                                    : () => _quickDemoSignIn(
+                                          'lakshmi@purchoony.in',
+                                          AppUserRole.shopkeeper,
+                                        ),
                                 child: const Text('Approved Shop'),
                               ),
                               OutlinedButton(
                                 onPressed: _isBusy
                                     ? null
-                                    : () => _quickDemoSignIn('admin@purchoony.in'),
+                                    : () => _quickDemoSignIn(
+                                          'admin@purchoony.in',
+                                          AppUserRole.admin,
+                                        ),
                                 style: OutlinedButton.styleFrom(
                                   foregroundColor: const Color(0xFF1E293B),
                                 ),
@@ -515,83 +598,110 @@ class _AuthScreenState extends State<AuthScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Welcome back',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+              // 3 Role-Based Login Portals
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: PurchoonyColors.canvas,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: PurchoonyColors.hairline),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _PortalTabButton(
+                        label: 'Customer',
+                        icon: Icons.person_outline,
+                        selected: _loginPortal == AppUserRole.customer,
+                        onTap: () => _selectLoginPortal(AppUserRole.customer),
+                      ),
+                    ),
+                    Expanded(
+                      child: _PortalTabButton(
+                        label: 'Shopkeeper',
+                        icon: Icons.storefront_outlined,
+                        selected: _loginPortal == AppUserRole.shopkeeper,
+                        onTap: () => _selectLoginPortal(AppUserRole.shopkeeper),
+                      ),
+                    ),
+                    Expanded(
+                      child: _PortalTabButton(
+                        label: 'Admin',
+                        icon: Icons.admin_panel_settings_outlined,
+                        selected: _loginPortal == AppUserRole.admin,
+                        onTap: () => _selectLoginPortal(AppUserRole.admin),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _portalHeading,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 4),
-              const Text(
-                'Sign in as a Customer or Shop Owner with your email.',
-                style: TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
+              Text(
+                _portalSubtitle,
+                style: const TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
               ),
               const SizedBox(height: 16),
               TextFormField(
                 controller: _emailCtrl,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.email],
                 decoration: const InputDecoration(
                   labelText: 'Email Address',
                   hintText: 'you@example.com',
                   prefixIcon: Icon(Icons.email_outlined),
                 ),
                 validator: (v) {
-                  final val = (v ?? '').trim();
-                  if (!val.contains('@') || !val.contains('.')) {
+                  if (!isValidAuthEmail(v ?? '')) {
                     return 'Enter a valid email address';
                   }
                   return null;
                 },
               ),
-              if (!_isSupabaseAuth && !_loginWithOtpMode) ...[
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _passwordCtrl,
-                  obscureText: _obscurePassword,
-                  textInputAction: TextInputAction.done,
-                  onFieldSubmitted: (_) => _handleLogin(),
-                  decoration: InputDecoration(
-                    labelText: 'Password',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    suffixIcon: IconButton(
-                      onPressed: () =>
-                          setState(() => _obscurePassword = !_obscurePassword),
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                      ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _passwordCtrl,
+                obscureText: _obscurePassword,
+                textInputAction: TextInputAction.done,
+                autofillHints: const [AutofillHints.password],
+                onFieldSubmitted: (_) => _handleLogin(),
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
                     ),
                   ),
-                  validator: (v) {
-                    if ((v ?? '').length < 6) {
-                      return 'Enter your password (min 6 characters)';
-                    }
-                    return null;
-                  },
                 ),
-              ],
-              if (!_isSupabaseAuth) ...[
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    TextButton(
-                      onPressed: () =>
-                          setState(() => _loginWithOtpMode = !_loginWithOtpMode),
-                      child: Text(
-                        _loginWithOtpMode
-                            ? 'Use password instead'
-                            : 'Sign in with Email OTP',
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => _switchView(_AuthView.forgotPassword),
-                      child: const Text('Forgot password?'),
-                    ),
-                  ],
+                validator: (v) {
+                  if ((v ?? '').isEmpty) {
+                    return 'Enter your password';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _isBusy
+                      ? null
+                      : () => _switchView(_AuthView.forgotPassword),
+                  child: const Text('Forgot password?'),
                 ),
-              ],
-              const SizedBox(height: 12),
+              ),
+              const SizedBox(height: 8),
               SizedBox(
                 height: 50,
                 child: ElevatedButton(
@@ -605,13 +715,17 @@ class _AuthScreenState extends State<AuthScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : Text(
-                          (_isSupabaseAuth || _loginWithOtpMode)
-                              ? 'Send Email OTP'
-                              : 'Sign In',
-                        ),
+                      : Text('Sign In as ${_loginPortal == AppUserRole.admin ? 'Admin' : _loginPortal == AppUserRole.shopkeeper ? 'Shopkeeper' : 'Customer'}'),
                 ),
               ),
+              if (_loginPortal == AppUserRole.admin) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'No public admin registration. Contact your platform owner for access.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: PurchoonyColors.inkMuted),
+                ),
+              ],
             ],
           ),
         ),
@@ -620,6 +734,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Widget _buildSignUpCard() {
+    final isShopkeeper = _signUpRole == UserRole.shopkeeper;
     return Form(
       key: _signUpFormKey,
       child: Card(
@@ -634,7 +749,7 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Verify your email once via OTP to get started.',
+                'Register with a password and verify your email once using OTP.',
                 style: TextStyle(fontSize: 13, color: PurchoonyColors.inkMuted),
               ),
               const SizedBox(height: 14),
@@ -645,7 +760,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       icon: Icons.person_outline,
                       title: 'Customer',
                       caption: 'Order immediately',
-                      selected: _signUpRole == UserRole.customer,
+                      selected: !isShopkeeper,
                       onTap: () =>
                           setState(() => _signUpRole = UserRole.customer),
                     ),
@@ -655,8 +770,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     child: _RolePill(
                       icon: Icons.storefront_outlined,
                       title: 'Shop Owner',
-                      caption: 'Submit onboarding',
-                      selected: _signUpRole == UserRole.shopkeeper,
+                      caption: 'Pending admin approval',
+                      selected: isShopkeeper,
                       onTap: () =>
                           setState(() => _signUpRole = UserRole.shopkeeper),
                     ),
@@ -667,10 +782,11 @@ class _AuthScreenState extends State<AuthScreen> {
               TextFormField(
                 controller: _nameCtrl,
                 textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Full Name',
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                  labelText: isShopkeeper ? 'Owner Name' : 'Full Name',
                   hintText: 'Ramesh Kumar',
-                  prefixIcon: Icon(Icons.badge_outlined),
+                  prefixIcon: const Icon(Icons.badge_outlined),
                 ),
                 validator: (v) =>
                     (v == null || v.trim().length < 2) ? 'Enter your name' : null,
@@ -679,14 +795,14 @@ class _AuthScreenState extends State<AuthScreen> {
               TextFormField(
                 controller: _emailCtrl,
                 keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'Email Address',
                   hintText: 'you@example.com',
                   prefixIcon: Icon(Icons.email_outlined),
                 ),
                 validator: (v) {
-                  final val = (v ?? '').trim();
-                  if (!val.contains('@') || !val.contains('.')) {
+                  if (!isValidAuthEmail(v ?? '')) {
                     return 'Enter a valid email address';
                   }
                   return null;
@@ -696,6 +812,7 @@ class _AuthScreenState extends State<AuthScreen> {
               TextFormField(
                 controller: _phoneCtrl,
                 keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.next,
                 inputFormatters: [
                   FilteringTextInputFormatter.digitsOnly,
                   LengthLimitingTextInputFormatter(10),
@@ -718,6 +835,7 @@ class _AuthScreenState extends State<AuthScreen> {
               TextFormField(
                 controller: _areaCtrl,
                 textCapitalization: TextCapitalization.words,
+                textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'Area / Colony',
                   hintText: 'Indiranagar, 4th Block',
@@ -727,44 +845,61 @@ class _AuthScreenState extends State<AuthScreen> {
                     ? 'Enter your neighborhood / area'
                     : null,
               ),
-              if (!_isSupabaseAuth) ...[
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _passwordCtrl,
-                  obscureText: _obscurePassword,
-                  decoration: InputDecoration(
-                    labelText: 'Password',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    suffixIcon: IconButton(
-                      onPressed: () =>
-                          setState(() => _obscurePassword = !_obscurePassword),
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                      ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _passwordCtrl,
+                obscureText: _obscurePassword,
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  helperText: 'Min 8 chars, upper & lowercase letter, and a number',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
                     ),
                   ),
-                  validator: (v) => (v == null || v.length < 6)
-                      ? 'Minimum 6 characters required'
-                      : null,
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _confirmPasswordCtrl,
-                  obscureText: _obscurePassword,
-                  decoration: const InputDecoration(
-                    labelText: 'Confirm Password',
-                    prefixIcon: Icon(Icons.lock_reset_outlined),
+                validator: (v) => validateAuthPasswordStrength(v ?? ''),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _confirmPasswordCtrl,
+                obscureText: _obscureConfirmPassword,
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) => _handleSignUp(),
+                decoration: InputDecoration(
+                  labelText: 'Confirm Password',
+                  prefixIcon: const Icon(Icons.lock_reset_outlined),
+                  suffixIcon: IconButton(
+                    tooltip: _obscureConfirmPassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: () => setState(
+                      () => _obscureConfirmPassword = !_obscureConfirmPassword,
+                    ),
+                    icon: Icon(
+                      _obscureConfirmPassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
                   ),
-                  validator: (v) {
-                    if (v != _passwordCtrl.text) {
-                      return 'Passwords do not match';
-                    }
-                    return null;
-                  },
                 ),
-              ],
+                validator: (v) {
+                  if (v == null || v.isEmpty) {
+                    return 'Confirm your password';
+                  }
+                  if (v != _passwordCtrl.text) {
+                    return 'Passwords do not match';
+                  }
+                  return null;
+                },
+              ),
               const SizedBox(height: 16),
               SizedBox(
                 height: 50,
@@ -780,9 +915,9 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                         )
                       : Text(
-                          _signUpRole == UserRole.shopkeeper
-                              ? 'Create Account & Verify Email'
-                              : 'Sign Up & Verify Email',
+                          isShopkeeper
+                              ? 'Register Shop & Verify Email'
+                              : 'Create Account & Verify Email',
                         ),
                 ),
               ),
@@ -811,7 +946,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const Expanded(
                     child: Text(
-                      'Verify Email OTP',
+                      'Verify Your Email',
                       style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                     ),
                   ),
@@ -819,7 +954,7 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Enter the 6-digit verification code sent to $email.',
+                'Enter the 6-digit registration verification code sent to $email. Once verified, you can sign in with your email and password.',
                 style: const TextStyle(
                   fontSize: 13.5,
                   color: PurchoonyColors.inkMuted,
@@ -869,7 +1004,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   LengthLimitingTextInputFormatter(6),
                 ],
                 decoration: InputDecoration(
-                  labelText: '6-digit Email OTP',
+                  labelText: '6-digit Verification OTP',
                   hintText: _showDemoControls ? '123456' : '••••••',
                 ),
                 validator: (v) {
@@ -893,7 +1028,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : const Text('Verify & Continue'),
+                      : const Text('Verify Email & Continue'),
                 ),
               ),
               const SizedBox(height: 10),
@@ -902,8 +1037,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     (_resendCooldown > 0 || _isBusy) ? null : _handleResendOtp,
                 child: Text(
                   _resendCooldown > 0
-                      ? 'Resend OTP in ${_resendCooldown}s'
-                      : 'Resend Email OTP',
+                      ? 'Resend Verification Code in ${_resendCooldown}s'
+                      : 'Resend Verification Code',
                 ),
               ),
             ],
@@ -938,9 +1073,9 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                _recoveryOtpSent
-                    ? 'Enter the 6-digit OTP sent to ${_emailCtrl.text.trim()} and choose a new password.'
-                    : 'Enter your registered email to receive a 6-digit recovery OTP.',
+                _recoveryEmailSent
+                    ? 'Enter the 6-digit recovery code sent to ${_emailCtrl.text.trim()} and choose a new password, or open the recovery link from your email.'
+                    : 'Enter your registered email to receive password recovery instructions. Legacy OTP-only users can also use this to set a password.',
                 style: const TextStyle(
                   fontSize: 13.5,
                   color: PurchoonyColors.inkMuted,
@@ -949,22 +1084,21 @@ class _AuthScreenState extends State<AuthScreen> {
               const SizedBox(height: 14),
               TextFormField(
                 controller: _emailCtrl,
-                enabled: !_recoveryOtpSent,
+                enabled: !_recoveryEmailSent,
                 keyboardType: TextInputType.emailAddress,
                 decoration: const InputDecoration(
                   labelText: 'Registered Email',
                   prefixIcon: Icon(Icons.email_outlined),
                 ),
                 validator: (v) {
-                  final val = (v ?? '').trim();
-                  if (!val.contains('@') || !val.contains('.')) {
+                  if (!isValidAuthEmail(v ?? '')) {
                     return 'Enter a valid email address';
                   }
                   return null;
                 },
               ),
-              if (_recoveryOtpSent) ...[
-                if (_demoOtpHint != null) ...[
+              if (_recoveryEmailSent) ...[
+                if (_showDemoControls && _demoOtpHint != null) ...[
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -1002,11 +1136,11 @@ class _AuthScreenState extends State<AuthScreen> {
                     LengthLimitingTextInputFormatter(6),
                   ],
                   decoration: const InputDecoration(
-                    labelText: '6-digit Recovery OTP',
+                    labelText: '6-digit Recovery Code',
                     prefixIcon: Icon(Icons.pin_outlined),
                   ),
                   validator: (v) => (v ?? '').trim().length != 6
-                      ? 'Enter the 6-digit OTP'
+                      ? 'Enter the 6-digit recovery code'
                       : null,
                 ),
                 const SizedBox(height: 12),
@@ -1015,8 +1149,13 @@ class _AuthScreenState extends State<AuthScreen> {
                   obscureText: _obscureNewPassword,
                   decoration: InputDecoration(
                     labelText: 'New Password',
+                    helperText:
+                        'Min 8 chars, upper & lowercase letter, and a number',
                     prefixIcon: const Icon(Icons.lock_outline),
                     suffixIcon: IconButton(
+                      tooltip: _obscureNewPassword
+                          ? 'Show password'
+                          : 'Hide password',
                       onPressed: () => setState(
                         () => _obscureNewPassword = !_obscureNewPassword,
                       ),
@@ -1027,9 +1166,39 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
                     ),
                   ),
-                  validator: (v) => (v == null || v.length < 6)
-                      ? 'Minimum 6 characters required'
-                      : null,
+                  validator: (v) => validateAuthPasswordStrength(v ?? ''),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _confirmNewPasswordCtrl,
+                  obscureText: _obscureConfirmNewPassword,
+                  decoration: InputDecoration(
+                    labelText: 'Confirm New Password',
+                    prefixIcon: const Icon(Icons.lock_reset_outlined),
+                    suffixIcon: IconButton(
+                      tooltip: _obscureConfirmNewPassword
+                          ? 'Show password'
+                          : 'Hide password',
+                      onPressed: () => setState(
+                        () => _obscureConfirmNewPassword =
+                            !_obscureConfirmNewPassword,
+                      ),
+                      icon: Icon(
+                        _obscureConfirmNewPassword
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
+                  ),
+                  validator: (v) {
+                    if (v == null || v.isEmpty) {
+                      return 'Confirm your new password';
+                    }
+                    if (v != _newPasswordCtrl.text) {
+                      return 'Passwords do not match';
+                    }
+                    return null;
+                  },
                 ),
               ],
               const SizedBox(height: 16),
@@ -1047,11 +1216,123 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                         )
                       : Text(
-                          _recoveryOtpSent
+                          _recoveryEmailSent
                               ? 'Update Password'
-                              : 'Send Recovery OTP',
+                              : 'Send Password Reset Email',
                         ),
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSetNewPasswordCard() {
+    return Form(
+      key: _newPasswordFormKey,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Set New Password',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Enter a strong new password to complete your account recovery.',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: PurchoonyColors.inkMuted,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _newPasswordCtrl,
+                obscureText: _obscureNewPassword,
+                decoration: InputDecoration(
+                  labelText: 'New Password',
+                  helperText:
+                      'Min 8 chars, upper & lowercase letter, and a number',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    tooltip:
+                        _obscureNewPassword ? 'Show password' : 'Hide password',
+                    onPressed: () => setState(
+                      () => _obscureNewPassword = !_obscureNewPassword,
+                    ),
+                    icon: Icon(
+                      _obscureNewPassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                  ),
+                ),
+                validator: (v) => validateAuthPasswordStrength(v ?? ''),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _confirmNewPasswordCtrl,
+                obscureText: _obscureConfirmNewPassword,
+                decoration: InputDecoration(
+                  labelText: 'Confirm New Password',
+                  prefixIcon: const Icon(Icons.lock_reset_outlined),
+                  suffixIcon: IconButton(
+                    tooltip: _obscureConfirmNewPassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: () => setState(
+                      () => _obscureConfirmNewPassword =
+                          !_obscureConfirmNewPassword,
+                    ),
+                    icon: Icon(
+                      _obscureConfirmNewPassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                  ),
+                ),
+                validator: (v) {
+                  if (v == null || v.isEmpty) {
+                    return 'Confirm your new password';
+                  }
+                  if (v != _newPasswordCtrl.text) {
+                    return 'Passwords do not match';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 50,
+                child: ElevatedButton(
+                  onPressed: _isBusy ? null : _handleCompleteRecoveryPassword,
+                  child: _isBusy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('Save New Password'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: _isBusy
+                    ? null
+                    : () async {
+                        await widget.repo.cancelPasswordRecovery();
+                        if (!mounted) return;
+                        _switchView(_AuthView.login);
+                      },
+                child: const Text('Cancel and return to Sign In'),
               ),
             ],
           ),
@@ -1091,6 +1372,65 @@ class _ModeTabButton extends StatelessWidget {
             fontWeight: FontWeight.w700,
             color: selected ? PurchoonyColors.ink : PurchoonyColors.inkMuted,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PortalTabButton extends StatelessWidget {
+  const _PortalTabButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: selected
+              ? Border.all(color: PurchoonyColors.brandGreen.withValues(alpha: 0.35))
+              : null,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: selected
+                  ? PurchoonyColors.brandGreen
+                  : PurchoonyColors.inkMuted,
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected
+                    ? PurchoonyColors.brandGreen
+                    : PurchoonyColors.inkMuted,
+              ),
+            ),
+          ],
         ),
       ),
     );

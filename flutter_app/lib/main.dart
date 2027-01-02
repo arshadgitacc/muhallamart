@@ -71,7 +71,9 @@ class _PurchoonyAppState extends State<PurchoonyApp> {
       animation: _repo,
       builder: (context, _) {
         Widget home;
-        if (!_repo.isSignedIn || !_repo.isEmailVerified) {
+        if (_repo.isPasswordRecoveryPending) {
+          home = AuthScreen(repo: _repo, initialPasswordRecoveryMode: true);
+        } else if (!_repo.isSignedIn || !_repo.isEmailVerified) {
           home = AuthScreen(repo: _repo);
         } else if (_repo.canAccessAdminPanel) {
           home = AdminApprovalScreen(

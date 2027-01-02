@@ -204,9 +204,8 @@ class OperationalSnapshot {
     }
 
     final onboardingByOwner = <String, ShopOnboardingRequest>{};
-    for (final raw
-        in (json['onboarding_requests'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['onboarding_requests'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final req = ShopOnboardingRequest.fromJson(raw);
       if (req.id.trim().isEmpty || req.ownerId.trim().isEmpty) continue;
       final existing = onboardingByOwner[req.ownerId];
@@ -260,11 +259,12 @@ class OperationalSnapshot {
         final compositeKey = '$shopId::$productId';
         if (!seenInventoryKeys.add(compositeKey)) continue;
         final rawPrice = (entry['price'] as num?)?.toDouble();
-        final safePrice = (rawPrice != null && rawPrice.isFinite && rawPrice > 0)
-            ? rawPrice
-            : (product.referencePrice.isFinite && product.referencePrice > 0
-                ? product.referencePrice
-                : 1.0);
+        final safePrice =
+            (rawPrice != null && rawPrice.isFinite && rawPrice > 0)
+                ? rawPrice
+                : (product.referencePrice.isFinite && product.referencePrice > 0
+                    ? product.referencePrice
+                    : 1.0);
         inventories.putIfAbsent(shopId, () => []).add(
               ShopInventoryItem(
                 shopId: shopId,
@@ -280,9 +280,8 @@ class OperationalSnapshot {
 
     final addresses = <SavedAddress>[];
     final seenAddressIds = <String>{};
-    for (final raw
-        in (json['addresses'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['addresses'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final addr = SavedAddress.fromJson(raw);
       if (addr.id.trim().isEmpty || !seenAddressIds.add(addr.id)) continue;
       addresses.add(addr);
@@ -315,9 +314,8 @@ class OperationalSnapshot {
     final orders = <PurchoonyOrder>[];
     final seenOrderIds = <String>{};
     final seenOrderCodes = <String>{};
-    for (final raw
-        in (json['orders'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['orders'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final order = PurchoonyOrder.fromJson(raw);
       if (order.id.trim().isEmpty || !shopIds.contains(order.shopId)) continue;
       if (!seenOrderIds.add(order.id)) continue;
@@ -330,9 +328,8 @@ class OperationalSnapshot {
 
     final issues = <OrderIssue>[];
     final seenIssueIds = <String>{};
-    for (final raw
-        in (json['issues'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['issues'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final issue = OrderIssue.fromJson(raw);
       if (issue.id.trim().isEmpty ||
           !seenOrderIds.contains(issue.orderId) ||
@@ -344,9 +341,8 @@ class OperationalSnapshot {
 
     final savedBaskets = <SavedBasket>[];
     final seenBasketIds = <String>{};
-    for (final raw
-        in (json['saved_baskets'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['saved_baskets'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final basket = SavedBasket.fromJson(raw);
       if (basket.id.trim().isEmpty || !seenBasketIds.add(basket.id)) continue;
       final validItems = basket.items
@@ -359,9 +355,8 @@ class OperationalSnapshot {
 
     final khataEntries = <KhataEntry>[];
     final seenKhataIds = <String>{};
-    for (final raw
-        in (json['khata_entries'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['khata_entries'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final entry = KhataEntry.fromJson(raw);
       if (entry.id.trim().isEmpty ||
           !entry.amount.isFinite ||
@@ -373,9 +368,8 @@ class OperationalSnapshot {
 
     final notifications = <AppNotification>[];
     final seenNotificationIds = <String>{};
-    for (final raw
-        in (json['notifications'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()) {
+    for (final raw in (json['notifications'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
       final n = AppNotification.fromJson(raw);
       if (n.id.trim().isEmpty || !seenNotificationIds.add(n.id)) continue;
       notifications.add(n);
@@ -383,9 +377,8 @@ class OperationalSnapshot {
 
     final ackIds = <String>[];
     final seenAckIds = <String>{};
-    for (final id
-        in (json['acknowledged_shop_order_ids'] as List? ?? const [])
-            .whereType<String>()) {
+    for (final id in (json['acknowledged_shop_order_ids'] as List? ?? const [])
+        .whereType<String>()) {
       if (id.trim().isNotEmpty && seenAckIds.add(id)) {
         ackIds.add(id);
       }
@@ -406,8 +399,7 @@ class OperationalSnapshot {
 
     return OperationalSnapshot(
       schemaVersion: version,
-      seededDemoInitialized:
-          json['seeded_demo_initialized'] as bool? ?? true,
+      seededDemoInitialized: json['seeded_demo_initialized'] as bool? ?? true,
       nextOrderSeq: parsedOrderSeq < 1 ? 1043 : parsedOrderSeq,
       activeShopId: json['active_shop_id'] as String? ??
           (shops.isNotEmpty ? shops.first.id : 'shop-1'),
@@ -415,7 +407,8 @@ class OperationalSnapshot {
       customerPhone: json['customer_phone'] as String? ?? '+919845012345',
       areaColony: json['area_colony'] as String? ?? 'Indiranagar, 4th Block',
       userLocation: location,
-      maxRadiusKm: (parsedRadius.isFinite && parsedRadius > 0) ? parsedRadius : 3.0,
+      maxRadiusKm:
+          (parsedRadius.isFinite && parsedRadius > 0) ? parsedRadius : 3.0,
       currentAccountEmail: json['current_account_email'] as String?,
       ownedShopId: json['owned_shop_id'] as String?,
       users: users,
@@ -682,6 +675,7 @@ class OperationalCsvCodec {
         'business_notes',
         'status',
         'admin_notes',
+        'approved_shop_id',
         'submitted_at',
         'reviewed_at',
       ],
@@ -703,6 +697,7 @@ class OperationalCsvCodec {
             r.businessNotes,
             r.status.dbValue,
             r.adminNotes ?? '',
+            r.approvedShopId ?? '',
             r.submittedAt.toIso8601String(),
             r.reviewedAt?.toIso8601String() ?? '',
           ]),
@@ -965,7 +960,14 @@ class OperationalCsvCodec {
       }
     }
     out['saved_basket_items.csv'] = _encodeTable(
-      ['basket_id', 'product_id', 'product_name', 'pack_size', 'quantity', 'price'],
+      [
+        'basket_id',
+        'product_id',
+        'product_name',
+        'pack_size',
+        'quantity',
+        'price'
+      ],
       basketItemRows,
     );
 
@@ -1171,8 +1173,9 @@ class OperationalCsvCodec {
         category: row['category'] ?? 'Groceries',
         packSize: row['weight_label'] ?? '',
         netWeightValue: double.tryParse(row['net_weight_value'] ?? ''),
-        netWeightUnit:
-            (row['net_weight_unit'] ?? '').isEmpty ? null : row['net_weight_unit'],
+        netWeightUnit: (row['net_weight_unit'] ?? '').isEmpty
+            ? null
+            : row['net_weight_unit'],
         mrp: mrp,
         defaultPrice: defaultPrice,
         isVeg: (row['is_veg'] ?? 'true') == 'true',
@@ -1230,8 +1233,7 @@ class OperationalCsvCodec {
           isOpen: (row['is_open'] ?? 'true') == 'true',
           deliveryRadiusKm: deliveryRadius,
           etaMinutes: int.tryParse(row['eta_minutes'] ?? '') ?? 15,
-          storefrontPhoto:
-              row['storefront_photo'] ?? 'assets/products/oil.jpg',
+          storefrontPhoto: row['storefront_photo'] ?? 'assets/products/oil.jpg',
         ),
       );
     }
@@ -1267,7 +1269,8 @@ class OperationalCsvCodec {
       }
       final authSource = AccountAuthSourceCodec.fromDb(row['auth_source']);
       final appRoleRaw = (row['app_role'] ?? '').trim().toLowerCase();
-      if (appRoleRaw == 'admin' && authSource == AccountAuthSource.supabaseAuth) {
+      if (appRoleRaw == 'admin' &&
+          authSource == AccountAuthSource.supabaseAuth) {
         errors.add(
           'profiles.csv: admin role cannot be imported for supabase_auth user $id',
         );
@@ -1358,11 +1361,13 @@ class OperationalCsvCodec {
           longitude: double.tryParse(row['longitude'] ?? ''),
           businessNotes: row['business_notes'] ?? '',
           status: ShopOnboardingStatusLabel.fromDb(statusRaw),
-          adminNotes: (row['admin_notes'] ?? '').isEmpty
+          adminNotes:
+              (row['admin_notes'] ?? '').isEmpty ? null : row['admin_notes'],
+          approvedShopId: (row['approved_shop_id'] ?? '').isEmpty
               ? null
-              : row['admin_notes'],
-          submittedAt: DateTime.tryParse(row['submitted_at'] ?? '') ??
-              DateTime.now(),
+              : row['approved_shop_id'],
+          submittedAt:
+              DateTime.tryParse(row['submitted_at'] ?? '') ?? DateTime.now(),
           reviewedAt: (row['reviewed_at'] ?? '').isEmpty
               ? null
               : DateTime.tryParse(row['reviewed_at']!),
@@ -1405,9 +1410,8 @@ class OperationalCsvCodec {
             packSize: row['pack_size'] ?? '',
             mrp: double.tryParse(row['mrp'] ?? '') ?? price,
             defaultPrice: double.tryParse(row['default_price'] ?? '') ?? price,
-            barcode: (row['barcode_ean'] ?? '').isEmpty
-                ? null
-                : row['barcode_ean'],
+            barcode:
+                (row['barcode_ean'] ?? '').isEmpty ? null : row['barcode_ean'],
             isLiveCatalogItem: row['is_live_catalog_item'] == 'true',
           );
       cachedProducts[productId] = product;
@@ -1506,7 +1510,8 @@ class OperationalCsvCodec {
       if (id.isEmpty ||
           !orderIdsFromOrders.contains(orderId) ||
           productId.isEmpty) {
-        errors.add('order_items.csv: dangling order_id $orderId or missing id/product_id');
+        errors.add(
+            'order_items.csv: dangling order_id $orderId or missing id/product_id');
         continue;
       }
       if (!seenOrderItemIds.add(id)) {
@@ -1574,15 +1579,16 @@ class OperationalCsvCodec {
       }
       final statusRaw = (row['status'] ?? '').trim();
       if (!_validOrderStatuses.contains(statusRaw)) {
-        errors.add('order_status_logs.csv: invalid status "$statusRaw" for $orderId');
+        errors.add(
+            'order_status_logs.csv: invalid status "$statusRaw" for $orderId');
         continue;
       }
       logsByOrder.putIfAbsent(orderId, () => []).add(
             OrderStatusLog(
               status: OrderStatusLabel.fromDb(statusRaw),
               note: row['note'] ?? '',
-              timestamp: DateTime.tryParse(row['timestamp'] ?? '') ??
-                  DateTime.now(),
+              timestamp:
+                  DateTime.tryParse(row['timestamp'] ?? '') ?? DateTime.now(),
             ),
           );
     }
@@ -1610,7 +1616,8 @@ class OperationalCsvCodec {
       if (ratingRaw.isNotEmpty) {
         rating = int.tryParse(ratingRaw);
         if (rating == null || rating < 1 || rating > 5) {
-          errors.add('orders.csv: invalid delivery_rating "$ratingRaw" for $id');
+          errors
+              .add('orders.csv: invalid delivery_rating "$ratingRaw" for $id');
           continue;
         }
       }
@@ -1627,8 +1634,7 @@ class OperationalCsvCodec {
           deliveryNote: row['delivery_note'] ?? '',
           items: orderItemsByOrder[id] ?? <OrderItem>[],
           status: OrderStatusLabel.fromDb(statusRaw),
-          placedAt:
-              DateTime.tryParse(row['placed_at'] ?? '') ?? DateTime.now(),
+          placedAt: DateTime.tryParse(row['placed_at'] ?? '') ?? DateTime.now(),
           logs: logsByOrder[id] ?? <OrderStatusLog>[],
           deliveryRating: rating,
           deliveredAt: (row['delivered_at'] ?? '').isEmpty
@@ -1641,9 +1647,8 @@ class OperationalCsvCodec {
             (e) => e.name == row['delivery_slot'],
             orElse: () => DeliverySlot.deliverNow,
           ),
-          paymentMethod: paymentRaw == 'khata'
-              ? PaymentMethod.khata
-              : PaymentMethod.cod,
+          paymentMethod:
+              paymentRaw == 'khata' ? PaymentMethod.khata : PaymentMethod.cod,
           voiceOrListNote: row['voice_or_list_note'] ?? '',
           slipPhotoPath: (row['slip_photo_path'] ?? '').isEmpty
               ? null
@@ -1730,11 +1735,13 @@ class OperationalCsvCodec {
       final qty = int.tryParse(row['quantity'] ?? '');
       final price = double.tryParse(row['price'] ?? '') ?? 0;
       if (qty == null || qty <= 0) {
-        errors.add('saved_basket_items.csv: invalid quantity for $basketId/$productId');
+        errors.add(
+            'saved_basket_items.csv: invalid quantity for $basketId/$productId');
         continue;
       }
       if (!price.isFinite || price < 0) {
-        errors.add('saved_basket_items.csv: invalid price for $basketId/$productId');
+        errors.add(
+            'saved_basket_items.csv: invalid price for $basketId/$productId');
         continue;
       }
       basketItemsById.putIfAbsent(basketId, () => []).add(
@@ -1794,7 +1801,8 @@ class OperationalCsvCodec {
       return CsvImportResult(success: false, errors: errors);
     }
 
-    final meta = metadataRows.isNotEmpty ? metadataRows.first : const <String, String>{};
+    final meta =
+        metadataRows.isNotEmpty ? metadataRows.first : const <String, String>{};
     UserLocation parsedLocation = baseDefaults?.userLocation ??
         const UserLocation(
           areaColony: 'Indiranagar, 4th Block',
@@ -1814,9 +1822,10 @@ class OperationalCsvCodec {
       }
     }
 
-    final parsedAckIds = (meta['acknowledged_shop_order_ids_json'] ?? '').isNotEmpty
-        ? _parseStringListJson(meta['acknowledged_shop_order_ids_json'])
-        : orders.map((o) => o.id).toList();
+    final parsedAckIds =
+        (meta['acknowledged_shop_order_ids_json'] ?? '').isNotEmpty
+            ? _parseStringListJson(meta['acknowledged_shop_order_ids_json'])
+            : orders.map((o) => o.id).toList();
 
     final metaNextSeq = int.tryParse(meta['next_order_seq'] ?? '');
     final metaActiveShopId = (meta['active_shop_id'] ?? '').trim();
@@ -1849,9 +1858,10 @@ class OperationalCsvCodec {
             ? meta['area_colony']!
             : (baseDefaults?.areaColony ?? 'Indiranagar, 4th Block'),
         userLocation: parsedLocation,
-        maxRadiusKm: (metaRadius != null && metaRadius.isFinite && metaRadius > 0)
-            ? metaRadius
-            : (baseDefaults?.maxRadiusKm ?? 3.0),
+        maxRadiusKm:
+            (metaRadius != null && metaRadius.isFinite && metaRadius > 0)
+                ? metaRadius
+                : (baseDefaults?.maxRadiusKm ?? 3.0),
         currentAccountEmail: meta.containsKey('current_account_email')
             ? (metaAccountEmail.isEmpty ? null : metaAccountEmail)
             : baseDefaults?.currentAccountEmail,
@@ -1871,9 +1881,10 @@ class OperationalCsvCodec {
         khataEntries: khataEntries,
         notifications: notifications,
         acknowledgedShopOrderIds: parsedAckIds,
-        incomingAlertSoundEnabled: meta.containsKey('incoming_alert_sound_enabled')
-            ? meta['incoming_alert_sound_enabled'] == 'true'
-            : (baseDefaults?.incomingAlertSoundEnabled ?? true),
+        incomingAlertSoundEnabled:
+            meta.containsKey('incoming_alert_sound_enabled')
+                ? meta['incoming_alert_sound_enabled'] == 'true'
+                : (baseDefaults?.incomingAlertSoundEnabled ?? true),
         orderMelodyEnabled: meta.containsKey('order_melody_enabled')
             ? meta['order_melody_enabled'] == 'true'
             : (baseDefaults?.orderMelodyEnabled ?? true),

@@ -17,6 +17,7 @@ class FakeSupabaseAuthGateway implements SupabaseAuthGateway {
   Map<String, dynamic>? backendProfile;
   Map<String, dynamic>? lastSentMetadata;
   bool? lastShouldCreateUser;
+  bool rpcIsAdmin = false;
   int signOutCount = 0;
 
   @override
@@ -34,6 +35,38 @@ class FakeSupabaseAuthGateway implements SupabaseAuthGateway {
   Future<AuthIdentity?> restoreSession() async {
     if (sessionIdentity == null || expired) return null;
     return sessionIdentity;
+  }
+
+  @override
+  Future<AuthIdentity?> signUpWithPassword({
+    required String email,
+    required String password,
+    required String fullName,
+    required String phone,
+    required String areaColony,
+    required UserRole role,
+  }) async {
+    lastSentMetadata = {
+      'full_name': fullName,
+      'phone': phone,
+      'area_colony': areaColony,
+      'role': role == UserRole.shopkeeper ? 'shopkeeper' : 'customer',
+    };
+    return AuthIdentity(
+      id: '11111111-2222-4333-8444-555555555555',
+      email: email.trim().toLowerCase(),
+      emailVerified: false,
+      source: AccountAuthSource.supabaseAuth,
+      userMetadata: lastSentMetadata!,
+    );
+  }
+
+  @override
+  Future<AuthIdentity?> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    throw Exception('invalid_credentials: Invalid login credentials');
   }
 
   @override
@@ -84,6 +117,23 @@ class FakeSupabaseAuthGateway implements SupabaseAuthGateway {
       throw Exception('429 rate limit exceeded');
     }
   }
+
+  @override
+  Future<void> sendPasswordReset(String email) async {}
+
+  @override
+  Future<AuthIdentity?> verifyRecoveryOtpAndSetPassword({
+    required String email,
+    required String token,
+    required String newPassword,
+  }) async =>
+      sessionIdentity;
+
+  @override
+  Future<void> updatePassword(String newPassword) async {}
+
+  @override
+  Future<bool> checkIsAdmin() async => rpcIsAdmin;
 
   @override
   Future<void> signOut() async {

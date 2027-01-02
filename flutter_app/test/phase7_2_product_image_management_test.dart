@@ -265,6 +265,24 @@ class _FakeAuthDataSource implements AuthDataSource {
   Future<AuthIdentity?> restoreSession() async => identity;
 
   @override
+  Future<AuthOperationResult> signUpWithPassword({
+    required String email,
+    required String password,
+    required String fullName,
+    required String phone,
+    required String areaColony,
+    required UserRole role,
+  }) async =>
+      const AuthOperationResult(success: true, requiresOtp: true);
+
+  @override
+  Future<AuthOperationResult> signInWithPassword({
+    required String email,
+    required String password,
+  }) async =>
+      AuthOperationResult(success: true, identity: identity);
+
+  @override
   Future<AuthOperationResult> sendEmailOtp({
     required String email,
     bool shouldCreateUser = true,
@@ -286,6 +304,25 @@ class _FakeAuthDataSource implements AuthDataSource {
     required EmailOtpPurpose purpose,
   }) async =>
       const AuthOperationResult(success: true, requiresOtp: true);
+
+  @override
+  Future<AuthOperationResult> sendPasswordReset(String email) async =>
+      const AuthOperationResult(success: true, requiresOtp: true);
+
+  @override
+  Future<AuthOperationResult> verifyRecoveryOtpAndSetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async =>
+      const AuthOperationResult(success: true);
+
+  @override
+  Future<AuthOperationResult> updatePassword(String newPassword) async =>
+      const AuthOperationResult(success: true);
+
+  @override
+  Future<bool> checkIsAdmin() async => false;
 
   @override
   Future<void> signOut() async {}
