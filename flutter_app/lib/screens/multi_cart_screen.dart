@@ -118,7 +118,7 @@ class MultiCartScreen extends StatelessWidget {
                                   children: [
                                     ProductThumbnail(
                                       name: entry.item.product.name,
-                                      imageUrl: entry.item.product.imageUrl,
+                                      imageUrl: entry.item.product.primaryImageUrl,
                                       size: 32,
                                       borderRadius: 6,
                                     ),

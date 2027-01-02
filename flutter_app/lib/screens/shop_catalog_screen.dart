@@ -308,7 +308,7 @@ class _CatalogRow extends StatelessWidget {
             children: [
             ProductThumbnail(
               name: item.product.name,
-              imageUrl: item.product.imageUrl,
+              imageUrl: item.product.primaryImageUrl,
               size: 52,
               dimmed: !stocked,
             ),

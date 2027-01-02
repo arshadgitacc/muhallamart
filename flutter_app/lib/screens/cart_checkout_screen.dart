@@ -95,7 +95,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                         children: [
                           ProductThumbnail(
                             name: invItem.product.name,
-                            imageUrl: invItem.product.imageUrl,
+                            imageUrl: invItem.product.primaryImageUrl,
                             size: 40,
                             borderRadius: 8,
                           ),
