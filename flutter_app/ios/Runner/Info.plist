@@ -28,8 +28,12 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Purchoony uses the camera to capture master product photographs for the catalogue.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Purchoony uses the microphone to search the product catalogue by voice.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Purchoony uses your photo library to select master product photographs for the catalogue.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Purchoony converts spoken product names into catalogue search terms.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

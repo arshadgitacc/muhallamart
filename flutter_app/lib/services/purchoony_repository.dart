@@ -334,6 +334,20 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   final List<PurchoonyOrder> orders = [];
+  List<PurchoonyOrder> get customerOrders {
+    final phoneDigits = customerPhone.replaceAll(RegExp(r'\D'), '');
+    if (phoneDigits.isEmpty) return [];
+
+    final result = orders
+        .where(
+          (order) =>
+              order.customerPhone.replaceAll(RegExp(r'\D'), '') == phoneDigits,
+        )
+        .toList();
+    result.sort((a, b) => b.placedAt.compareTo(a.placedAt));
+    return result;
+  }
+
   final List<OrderIssue> issues = [];
   final List<SavedBasket> savedBaskets = [];
   final List<KhataEntry> khataEntries = [];

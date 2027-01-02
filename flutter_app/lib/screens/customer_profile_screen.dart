@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-
+import 'package:package_info_plus/package_info_plus.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 
 /// Screen 10 — Customer Profile & Saved Addresses
-class CustomerProfileScreen extends StatelessWidget {
+class CustomerProfileScreen extends StatefulWidget {
   const CustomerProfileScreen({
     super.key,
     required this.repo,
@@ -13,6 +13,34 @@ class CustomerProfileScreen extends StatelessWidget {
 
   final PurchoonyRepository repo;
   final VoidCallback onSwitchToShopMode;
+
+  @override
+  State<CustomerProfileScreen> createState() => _CustomerProfileScreenState();
+}
+
+class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
+  String _appVersionInfo = 'Purchoony v1.0.0 (Build 12)';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAppVersion();
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      setState(() {
+        if (info.version.isNotEmpty) {
+          _appVersionInfo =
+              'Purchoony v${info.version} (Build ${info.buildNumber})';
+        }
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Unable to load app version: $error\n$stackTrace');
+    }
+  }
 
   Future<void> _showAddAddressDialog(BuildContext context) async {
     final labelCtrl = TextEditingController(text: 'Home');
@@ -26,20 +54,32 @@ class CustomerProfileScreen extends StatelessWidget {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: labelCtrl, decoration: const InputDecoration(labelText: 'Label (Home / Parents)')),
+            TextField(
+                controller: labelCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Label (Home / Parents)')),
             const SizedBox(height: 10),
-            TextField(controller: houseCtrl, decoration: const InputDecoration(labelText: 'Flat / House / Building')),
+            TextField(
+                controller: houseCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Flat / House / Building')),
             const SizedBox(height: 10),
-            TextField(controller: landmarkCtrl, decoration: const InputDecoration(labelText: 'Nearby Landmark')),
+            TextField(
+                controller: landmarkCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Nearby Landmark')),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           ElevatedButton(
             onPressed: () {
               if (houseCtrl.text.trim().isNotEmpty) {
-                repo.addAddress(
-                  label: labelCtrl.text.trim().isEmpty ? 'Other' : labelCtrl.text.trim(),
+                widget.repo.addAddress(
+                  label: labelCtrl.text.trim().isEmpty
+                      ? 'Other'
+                      : labelCtrl.text.trim(),
                   houseFlat: houseCtrl.text.trim(),
                   landmark: landmarkCtrl.text.trim(),
                 );
@@ -56,8 +96,9 @@ class CustomerProfileScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: repo,
+      animation: widget.repo,
       builder: (context, _) {
+        final repo = widget.repo;
         return Scaffold(
           appBar: AppBar(
             title: const Text('Profile & Addresses'),
@@ -67,7 +108,9 @@ class CustomerProfileScreen extends StatelessWidget {
                 child: Center(
                   child: Text(
                     'Purchoony',
-                    style: TextStyle(color: PurchoonyColors.brandGreen, fontWeight: FontWeight.w700),
+                    style: TextStyle(
+                        color: PurchoonyColors.brandGreen,
+                        fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -82,7 +125,9 @@ class CustomerProfileScreen extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(repo.customerName, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                      Text(repo.customerName,
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 4),
                       if (repo.currentAccount != null) ...[
                         Row(
@@ -90,7 +135,8 @@ class CustomerProfileScreen extends StatelessWidget {
                             Flexible(
                               child: Text(
                                 repo.currentAccount!.email,
-                                style: const TextStyle(color: PurchoonyColors.inkMuted),
+                                style: const TextStyle(
+                                    color: PurchoonyColors.inkMuted),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -106,29 +152,38 @@ class CustomerProfileScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                       ],
-                      Text(repo.customerPhone, style: const TextStyle(color: PurchoonyColors.inkMuted)),
+                      Text(repo.customerPhone,
+                          style:
+                              const TextStyle(color: PurchoonyColors.inkMuted)),
                       const SizedBox(height: 2),
-                      Text('Area: ${repo.areaColony}', style: const TextStyle(color: PurchoonyColors.inkMuted)),
+                      Text('Area: ${repo.areaColony}',
+                          style:
+                              const TextStyle(color: PurchoonyColors.inkMuted)),
                     ],
                   ),
                 ),
               ),
               const SizedBox(height: 20),
-              const Text('Saved Delivery Addresses', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const Text('Saved Delivery Addresses',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const SizedBox(height: 10),
               ...repo.addresses.map((addr) => Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Card(
                       child: ListTile(
                         title: Text(
-                          addr.isDefault ? '${addr.label} (Default)' : addr.label,
+                          addr.isDefault
+                              ? '${addr.label} (Default)'
+                              : addr.label,
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         subtitle: Text(addr.fullLine),
                         trailing: addr.isDefault
-                            ? const Icon(Icons.check_circle, color: PurchoonyColors.brandGreen)
+                            ? const Icon(Icons.check_circle,
+                                color: PurchoonyColors.brandGreen)
                             : TextButton(
-                                onPressed: () => repo.setDefaultAddress(addr.id),
+                                onPressed: () =>
+                                    repo.setDefaultAddress(addr.id),
                                 child: const Text('Use'),
                               ),
                       ),
@@ -140,7 +195,8 @@ class CustomerProfileScreen extends StatelessWidget {
                 label: const Text('Add New Address'),
               ),
               const SizedBox(height: 22),
-              const Text('Preferences', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const Text('Preferences',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const SizedBox(height: 10),
               Card(
                 child: Column(
@@ -148,29 +204,46 @@ class CustomerProfileScreen extends StatelessWidget {
                     const ListTile(
                       title: Text('Payment Preference'),
                       subtitle: Text('Cash on Delivery (Default)'),
-                      leading: Icon(Icons.payments_outlined, color: PurchoonyColors.brandGreen),
+                      leading: Icon(Icons.payments_outlined,
+                          color: PurchoonyColors.brandGreen),
                     ),
                     if (repo.canSwitchRole) ...[
                       const Divider(height: 1),
                       ListTile(
-                        leading: const Icon(Icons.storefront_outlined, color: PurchoonyColors.brandGreen),
+                        leading: const Icon(Icons.storefront_outlined,
+                            color: PurchoonyColors.brandGreen),
                         title: const Text('Switch to Shop Owner Mode'),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: onSwitchToShopMode,
+                        onTap: widget.onSwitchToShopMode,
                       ),
                     ],
                     const Divider(height: 1),
                     ListTile(
-                      leading: const Icon(Icons.logout_rounded, color: Color(0xFFB91C1C)),
+                      leading: const Icon(Icons.logout_rounded,
+                          color: Color(0xFFB91C1C)),
                       title: const Text(
                         'Sign Out',
-                        style: TextStyle(color: Color(0xFFB91C1C), fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                            color: Color(0xFFB91C1C),
+                            fontWeight: FontWeight.w600),
                       ),
                       onTap: () => repo.signOut(),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(height: 32),
+              Center(
+                child: Text(
+                  _appVersionInfo,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: PurchoonyColors.inkSubtle,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
             ],
           ),
         );

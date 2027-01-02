@@ -1,14 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-
+import 'package:speech_to_text/speech_to_text.dart';
 import '../models/models.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
+import '../widgets/category_visuals.dart';
 import '../widgets/common_widgets.dart';
 import 'cart_checkout_screen.dart';
 import 'multi_cart_screen.dart';
 import 'product_details_screen.dart';
+import 'shop_photos_screen.dart';
 
 enum ProductSortOption {
   recommended,
@@ -32,8 +34,7 @@ extension ProductSortOptionLabel on ProductSortOption {
   }
 }
 
-/// Screen 03 — Redesigned DMart-inspired Shop Catalogue with
-/// vertical category rail on the LEFT and products on the RIGHT.
+/// Screen 03 — Shop Catalog & Basket (DMart Category Sidebar + Product Catalogue + Voice Search Fix)
 class ShopCatalogScreen extends StatefulWidget {
   const ShopCatalogScreen({
     super.key,
@@ -49,115 +50,105 @@ class ShopCatalogScreen extends StatefulWidget {
 }
 
 class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
-  String _selectedCategory = 'All';
-  String _searchQuery = '';
-  ProductSortOption _selectedSort = ProductSortOption.recommended;
   final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+  String _selectedCategory = 'All';
+  ProductSortOption _sortOption = ProductSortOption.recommended;
   bool _listening = false;
-  Timer? _searchDebounce;
+  final SpeechToText _speech = SpeechToText();
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController.addListener(() {
+      final text = _searchController.text;
+      if (text != _searchQuery) {
+        setState(() {
+          _searchQuery = text;
+        });
+      }
+    });
+  }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
+    if (_speech.isListening) {
+      unawaited(_speech.cancel());
+    }
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onSearchChanged(String value) {
-    setState(() => _searchQuery = value);
-    _searchDebounce?.cancel();
-    final trimmed = value.trim();
-    if (trimmed.length >= 2) {
-      _searchDebounce = Timer(const Duration(milliseconds: 350), () {
-        widget.repo.searchLiveCatalog(trimmed);
-      });
+  Future<void> _toggleVoiceSearch() async {
+    if (_speech.isListening) {
+      await _speech.stop();
+      if (mounted) {
+        setState(() => _listening = false);
+      }
+      return;
     }
-  }
 
-  void _toggleVoiceSearch() {
-    setState(() {
-      _listening = !_listening;
-    });
-    if (_listening) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content:
-              Text('Listening... speak a product name like "Atta" or "Milk".'),
-          duration: Duration(seconds: 3),
-        ),
+    try {
+      final available = await _speech.initialize(
+        onStatus: (status) {
+          if (!mounted) return;
+          final listening = status == SpeechToText.listeningStatus;
+          if (_listening != listening) {
+            setState(() => _listening = listening);
+          }
+        },
+        onError: (error) {
+          if (!mounted) return;
+          setState(() => _listening = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content: Text('Speech recognition failed: ${error.errorMsg}')),
+          );
+        },
       );
-      Future.delayed(const Duration(milliseconds: 2200), () {
-        if (!mounted) return;
-        setState(() {
-          _searchQuery = 'Aashirvaad Atta';
-          _searchController.text = 'Aashirvaad Atta';
-          _listening = false;
-        });
-      });
-    }
-  }
 
-  static IconData _categoryIcon(String category) {
-    final cat = category.toLowerCase().trim();
-    if (cat == 'all' || cat == 'all products') {
-      return Icons.grid_view_rounded;
+      if (!mounted) return;
+      if (!available) {
+        setState(() => _listening = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Speech recognition is unavailable. Check microphone permission and device speech settings.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      setState(() => _listening = true);
+      await _speech.listen(
+        listenOptions: SpeechListenOptions(
+          listenMode: ListenMode.search,
+          cancelOnError: true,
+          listenFor: const Duration(seconds: 30),
+          pauseFor: const Duration(seconds: 4),
+        ),
+        onResult: (result) {
+          if (!mounted) return;
+          final words = result.recognizedWords.trim();
+          if (words.isNotEmpty) {
+            _searchController.value = TextEditingValue(
+              text: words,
+              selection: TextSelection.collapsed(offset: words.length),
+            );
+          }
+          if (result.finalResult && _listening) {
+            setState(() => _listening = false);
+          }
+        },
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _listening = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to start voice search: $error')),
+      );
     }
-    if (cat.contains('atta') ||
-        cat.contains('flour') ||
-        cat.contains('rice') ||
-        cat.contains('grain') ||
-        cat.contains('wheat')) {
-      return Icons.grain_rounded;
-    }
-    if (cat.contains('oil') || cat.contains('ghee')) {
-      return Icons.water_drop_outlined;
-    }
-    if (cat.contains('dal') ||
-        cat.contains('pulse') ||
-        cat.contains('lentil')) {
-      return Icons.spa_outlined;
-    }
-    if (cat.contains('dairy') ||
-        cat.contains('milk') ||
-        cat.contains('butter') ||
-        cat.contains('paneer') ||
-        cat.contains('curd')) {
-      return Icons.local_drink_outlined;
-    }
-    if (cat.contains('spice') ||
-        cat.contains('masala') ||
-        cat.contains('salt') ||
-        cat.contains('sugar')) {
-      return Icons.flare_outlined;
-    }
-    if (cat.contains('snack') ||
-        cat.contains('biscuit') ||
-        cat.contains('cookie') ||
-        cat.contains('bakery') ||
-        cat.contains('namkeen')) {
-      return Icons.cookie_outlined;
-    }
-    if (cat.contains('tea') ||
-        cat.contains('coffee') ||
-        cat.contains('beverage') ||
-        cat.contains('drink')) {
-      return Icons.coffee_outlined;
-    }
-    if (cat.contains('fruit') || cat.contains('veg') || cat.contains('fresh')) {
-      return Icons.eco_outlined;
-    }
-    if (cat.contains('clean') ||
-        cat.contains('wash') ||
-        cat.contains('soap') ||
-        cat.contains('detergent')) {
-      return Icons.cleaning_services_outlined;
-    }
-    if (cat.contains('personal') ||
-        cat.contains('care') ||
-        cat.contains('beauty')) {
-      return Icons.face_outlined;
-    }
-    return Icons.category_outlined;
   }
 
   @override
@@ -167,56 +158,69 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
       builder: (context, _) {
         final inventory = widget.repo.inventoryForShop(widget.shop.id);
 
-        // Derive unique sorted categories from shop inventory
-        final rawCats = inventory
-            .map((i) => i.product.category.trim())
-            .where((c) => c.isNotEmpty)
-            .toSet()
-            .toList()
-          ..sort();
-        final categories = <String>['All', ...rawCats];
-
-        // Compute item counts per category
-        final categoryCounts = <String, int>{
-          'All': inventory.length,
-        };
+        // Derive unique categories dynamically
+        final rawCategories = <String>{};
         for (final item in inventory) {
           final cat = item.product.category.trim();
           if (cat.isNotEmpty) {
-            categoryCounts[cat] = (categoryCounts[cat] ?? 0) + 1;
+            rawCategories.add(cat);
           }
         }
+        final sortedCats = rawCategories.toList()..sort();
+        final categories = ['All', ...sortedCats];
 
-        // Filter products: 1) by selected category
-        var visible = inventory.where((i) {
-          if (_selectedCategory == 'All') return true;
-          return i.product.category.trim() == _selectedCategory;
-        }).toList();
-
-        // Filter products: 2) by search query
-        final q = _searchQuery.trim().toLowerCase();
-        if (q.isNotEmpty) {
-          visible = visible.where((i) {
-            return i.product.name.toLowerCase().contains(q) ||
-                i.product.brand.toLowerCase().contains(q) ||
-                i.product.category.toLowerCase().contains(q) ||
-                i.product.searchTags.any((t) => t.toLowerCase().contains(q));
-          }).toList();
+        if (!categories.contains(_selectedCategory)) {
+          _selectedCategory = 'All';
         }
 
-        // Filter products: 3) by selected sort option
-        switch (_selectedSort) {
+        // Filter inventory by category
+        var filtered = inventory.where((item) {
+          if (_selectedCategory != 'All') {
+            if (item.product.category.trim().toLowerCase() !=
+                _selectedCategory.toLowerCase()) {
+              return false;
+            }
+          }
+          if (_searchQuery.trim().isNotEmpty) {
+            final q = _searchQuery.trim().toLowerCase();
+            final nameMatch = item.product.name.toLowerCase().contains(q);
+            final brandMatch = item.product.brand.toLowerCase().contains(q);
+            final catMatch = item.product.category.toLowerCase().contains(q);
+            final tagMatch =
+                item.product.searchTags.any((t) => t.toLowerCase().contains(q));
+            if (!nameMatch && !brandMatch && !catMatch && !tagMatch) {
+              return false;
+            }
+          }
+          return true;
+        }).toList();
+
+        // Sort items
+        switch (_sortOption) {
           case ProductSortOption.recommended:
-            // maintain natural inventory order
+            filtered.sort((a, b) {
+              if (a.isStocked != b.isStocked) {
+                return a.isStocked ? -1 : 1;
+              }
+              return a.product.name.compareTo(b.product.name);
+            });
             break;
           case ProductSortOption.priceLowToHigh:
-            visible.sort((a, b) => a.price.compareTo(b.price));
+            filtered.sort((a, b) {
+              final cmp = a.price.compareTo(b.price);
+              if (cmp != 0) return cmp;
+              return a.product.name.compareTo(b.product.name);
+            });
             break;
           case ProductSortOption.priceHighToLow:
-            visible.sort((a, b) => b.price.compareTo(a.price));
+            filtered.sort((a, b) {
+              final cmp = b.price.compareTo(a.price);
+              if (cmp != 0) return cmp;
+              return a.product.name.compareTo(b.product.name);
+            });
             break;
           case ProductSortOption.nameAToZ:
-            visible.sort((a, b) => a.product.name
+            filtered.sort((a, b) => a.product.name
                 .toLowerCase()
                 .compareTo(b.product.name.toLowerCase()));
             break;
@@ -232,15 +236,53 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  widget.shop.name,
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w700),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.shop.name,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => ShopPhotosScreen(shop: widget.shop),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF3F4F2),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFE4E4E7)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.photo_library_outlined,
+                                size: 13, color: PurchoonyColors.brandGreen),
+                            SizedBox(width: 4),
+                            Text('Photos',
+                                style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: PurchoonyColors.brandGreen)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 Text(
                   '${widget.shop.walkDistanceLabel} · Min ${formatRupees(widget.shop.minOrderAmount)} · COD',
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 11.5,
                     color: PurchoonyColors.inkMuted,
                     fontWeight: FontWeight.w400,
                   ),
@@ -248,451 +290,458 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
               ],
             ),
             actions: [
-              if (totalAllCarts > 0)
-                IconButton(
-                  tooltip: 'All shop carts',
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => MultiCartScreen(repo: widget.repo),
-                      ),
-                    );
-                  },
-                  icon: Badge(
-                    label: Text('$totalAllCarts'),
-                    child: const Icon(Icons.shopping_cart_outlined, size: 22),
-                  ),
+              IconButton(
+                tooltip: 'My Carts',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => MultiCartScreen(repo: widget.repo),
+                    ),
+                  );
+                },
+                icon: Badge(
+                  isLabelVisible: totalAllCarts > 0,
+                  label: Text('$totalAllCarts'),
+                  child: const Icon(Icons.shopping_bag_outlined),
                 ),
+              ),
             ],
           ),
           body: Column(
             children: [
-              // Search Bar above category and product area
+              // Search bar and a dedicated voice-search button.
               Container(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
                 color: Colors.white,
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: _onSearchChanged,
-                  decoration: InputDecoration(
-                    hintText: 'Search products by name or brand...',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    suffixIcon: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_searchQuery.isNotEmpty)
-                          IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.close_rounded, size: 18),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _searchQuery = '');
-                            },
-                          ),
-                        IconButton(
-                          tooltip: 'Voice search',
-                          onPressed: _toggleVoiceSearch,
-                          icon: Icon(
-                            _listening
-                                ? Icons.mic_rounded
-                                : Icons.mic_none_rounded,
-                            color: _listening
-                                ? Colors.red
-                                : PurchoonyColors.brandGreen,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _searchController,
+                        decoration: InputDecoration(
+                          hintText: 'Search products in ${widget.shop.name}...',
+                          prefixIcon: const Icon(Icons.search,
+                              color: PurchoonyColors.inkMuted),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  onPressed: _searchController.clear,
+                                  tooltip: 'Clear search',
+                                )
+                              : null,
+                          filled: true,
+                          fillColor: const Color(0xFFF4F4F5),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 11),
-                  ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      constraints: const BoxConstraints.tightFor(
+                        width: 48,
+                        height: 48,
+                      ),
+                      style: IconButton.styleFrom(
+                        backgroundColor: _listening
+                            ? PurchoonyColors.warningBg
+                            : PurchoonyColors.brandGreenSoft,
+                      ),
+                      icon: Icon(
+                        _listening
+                            ? Icons.stop_rounded
+                            : Icons.mic_none_rounded,
+                        color: _listening
+                            ? PurchoonyColors.danger
+                            : PurchoonyColors.brandGreen,
+                      ),
+                      onPressed: _toggleVoiceSearch,
+                      tooltip:
+                          _listening ? 'Stop voice search' : 'Search by voice',
+                    ),
+                  ],
                 ),
               ),
-              const Divider(height: 1),
+              if (_listening)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Listening… Speak a product name.',
+                      style: TextStyle(
+                        color: PurchoonyColors.brandGreen,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
 
-              // Two-Panel Shopping Layout: Category Rail on Left, Products on Right
+              // Split View Layout: Left Category Panel & Right Product Catalogue
               Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isWide = constraints.maxWidth >= 600;
-                    final sidebarWidth = isWide ? 190.0 : 86.0;
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Left Category Panel (Responsive: 86dp on mobile, 190dp on tablet/desktop)
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final isWide = MediaQuery.of(context).size.width >= 600;
+                        final panelWidth = isWide ? 190.0 : 86.0;
 
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // LEFT PANEL: Scrollable Category Navigation
-                        SizedBox(
-                          width: sidebarWidth,
-                          child: Container(
-                            color: const Color(0xFFF7F8F9),
-                            child: ListView.builder(
-                              padding: EdgeInsets.zero,
-                              itemCount: categories.length,
-                              itemBuilder: (context, idx) {
-                                final cat = categories[idx];
-                                final isSelected = cat == _selectedCategory;
-                                final count = categoryCounts[cat] ?? 0;
-                                return _CategoryTile(
-                                  category: cat,
-                                  icon: _categoryIcon(cat),
-                                  isSelected: isSelected,
-                                  count: count,
-                                  isWide: isWide,
-                                  onTap: () {
-                                    setState(() => _selectedCategory = cat);
-                                  },
-                                );
-                              },
+                        return Container(
+                          width: panelWidth,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFF8F9F8),
+                            border: Border(
+                              right:
+                                  BorderSide(color: PurchoonyColors.hairline),
                             ),
                           ),
-                        ),
-                        // Subtle vertical separator
-                        const VerticalDivider(
-                          width: 1,
-                          thickness: 1,
-                          color: PurchoonyColors.hairline,
-                        ),
+                          child: ListView.builder(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            itemCount: categories.length,
+                            itemBuilder: (context, index) {
+                              final cat = categories[index];
+                              final isSelected = _selectedCategory == cat;
+                              final count = cat == 'All'
+                                  ? inventory.length
+                                  : inventory
+                                      .where((i) =>
+                                          i.product.category
+                                              .trim()
+                                              .toLowerCase() ==
+                                          cat.toLowerCase())
+                                      .length;
 
-                        // RIGHT PANEL: Category Header + Products List/Grid
-                        Expanded(
-                          child: Container(
-                            color: const Color(0xFFFAFAFA),
-                            child: Column(
-                              children: [
-                                // Header bar with category name, product count & Sort selector
-                                Container(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(14, 10, 12, 10),
-                                  color: Colors.white,
+                              if (!isWide) {
+                                // Compact vertical tile for narrow mobile
+                                return InkWell(
+                                  onTap: () =>
+                                      setState(() => _selectedCategory = cat),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 10, horizontal: 4),
+                                    decoration: BoxDecoration(
+                                      color: isSelected
+                                          ? Colors.white
+                                          : Colors.transparent,
+                                      border: Border(
+                                        left: BorderSide(
+                                          color: isSelected
+                                              ? PurchoonyColors.brandGreen
+                                              : Colors.transparent,
+                                          width: 3.5,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        CategoryVisualBadge(
+                                          categoryName: cat,
+                                          size: 40,
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Text(
+                                          cat,
+                                          maxLines: 2,
+                                          textAlign: TextAlign.center,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: isSelected
+                                                ? FontWeight.w800
+                                                : FontWeight.w600,
+                                            color: isSelected
+                                                ? PurchoonyColors.brandGreen
+                                                : PurchoonyColors.ink,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '$count',
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            color: PurchoonyColors.inkMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }
+
+                              // Wider tile for tablets / desktops
+                              return InkWell(
+                                onTap: () =>
+                                    setState(() => _selectedCategory = cat),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: isSelected
+                                        ? Colors.white
+                                        : Colors.transparent,
+                                    border: Border(
+                                      left: BorderSide(
+                                        color: isSelected
+                                            ? PurchoonyColors.brandGreen
+                                            : Colors.transparent,
+                                        width: 3.5,
+                                      ),
+                                    ),
+                                  ),
                                   child: Row(
                                     children: [
+                                      CategoryVisualBadge(
+                                        categoryName: cat,
+                                        size: 34,
+                                      ),
+                                      const SizedBox(width: 8),
                                       Expanded(
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
                                             Text(
-                                              _selectedCategory == 'All'
-                                                  ? 'All Products'
-                                                  : _selectedCategory,
-                                              style: const TextStyle(
-                                                fontSize: 15,
-                                                fontWeight: FontWeight.w800,
-                                                color: PurchoonyColors.ink,
-                                              ),
+                                              cat,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: isSelected
+                                                    ? FontWeight.w800
+                                                    : FontWeight.w600,
+                                                color: isSelected
+                                                    ? PurchoonyColors.brandGreen
+                                                    : PurchoonyColors.ink,
+                                              ),
                                             ),
-                                            const SizedBox(height: 1),
                                             Text(
-                                              '${visible.length} item${visible.length == 1 ? '' : 's'}${q.isNotEmpty ? ' matching "$q"' : ''}',
+                                              '$count items',
                                               style: const TextStyle(
-                                                fontSize: 11.5,
+                                                fontSize: 11,
                                                 color: PurchoonyColors.inkMuted,
-                                                fontWeight: FontWeight.w500,
                                               ),
                                             ),
                                           ],
                                         ),
                                       ),
-                                      // Sort dropdown button
-                                      PopupMenuButton<ProductSortOption>(
-                                        tooltip: 'Sort products',
-                                        initialValue: _selectedSort,
-                                        onSelected: (opt) {
-                                          setState(() => _selectedSort = opt);
-                                        },
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFF4F4F5),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
-                                              color: PurchoonyColors.hairline,
-                                            ),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Icon(
-                                                Icons.sort_rounded,
-                                                size: 16,
-                                                color:
-                                                    PurchoonyColors.brandGreen,
-                                              ),
-                                              const SizedBox(width: 4),
-                                              Text(
-                                                _selectedSort ==
-                                                        ProductSortOption
-                                                            .recommended
-                                                    ? 'Sort'
-                                                    : _selectedSort.label,
-                                                style: const TextStyle(
-                                                  fontSize: 11.5,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: PurchoonyColors.ink,
-                                                ),
-                                              ),
-                                              const Icon(
-                                                Icons.arrow_drop_down_rounded,
-                                                size: 16,
-                                                color: PurchoonyColors.inkMuted,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        itemBuilder: (context) =>
-                                            ProductSortOption.values.map((opt) {
-                                          final isChosen = _selectedSort == opt;
-                                          return PopupMenuItem<
-                                              ProductSortOption>(
-                                            value: opt,
-                                            child: Row(
-                                              children: [
-                                                if (isChosen)
-                                                  const Icon(
-                                                    Icons.check_rounded,
-                                                    size: 16,
-                                                    color: PurchoonyColors
-                                                        .brandGreen,
-                                                  )
-                                                else
-                                                  const SizedBox(width: 16),
-                                                const SizedBox(width: 8),
-                                                Flexible(
-                                                  child: Text(
-                                                    opt.label,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 13,
-                                                      fontWeight: isChosen
-                                                          ? FontWeight.w700
-                                                          : FontWeight.w500,
-                                                      color: isChosen
-                                                          ? PurchoonyColors
-                                                              .brandGreen
-                                                          : PurchoonyColors.ink,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          );
-                                        }).toList(),
-                                      ),
                                     ],
                                   ),
                                 ),
-                                const Divider(height: 1),
+                              );
+                            },
+                          ),
+                        );
+                      },
+                    ),
 
-                                // Products area or Empty State
+                    // Right Product Catalogue Area
+                    Expanded(
+                      child: Column(
+                        children: [
+                          // Category Header & Sort Popup
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 10),
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFFBFBFB),
+                              border: Border(
+                                bottom:
+                                    BorderSide(color: PurchoonyColors.hairline),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
                                 Expanded(
-                                  child: visible.isEmpty
-                                      ? Center(
-                                          child: SingleChildScrollView(
-                                            padding: const EdgeInsets.all(20),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  _categoryIcon(
-                                                      _selectedCategory),
-                                                  size: 40,
-                                                  color:
-                                                      PurchoonyColors.inkSubtle,
-                                                ),
-                                                const SizedBox(height: 10),
-                                                Text(
-                                                  q.isNotEmpty
-                                                      ? 'No products matching "$q"'
-                                                      : 'No products in this category',
-                                                  textAlign: TextAlign.center,
-                                                  style: const TextStyle(
-                                                    fontSize: 15,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: PurchoonyColors.ink,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  q.isNotEmpty &&
-                                                          _selectedCategory !=
-                                                              'All'
-                                                      ? 'Try searching in All Products or clearing your search query.'
-                                                      : 'Check another category or see all available products.',
-                                                  textAlign: TextAlign.center,
-                                                  style: const TextStyle(
-                                                    fontSize: 12.5,
-                                                    color: PurchoonyColors
-                                                        .inkMuted,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 14),
-                                                Wrap(
-                                                  spacing: 8,
-                                                  runSpacing: 8,
-                                                  alignment:
-                                                      WrapAlignment.center,
-                                                  children: [
-                                                    if (_selectedCategory !=
-                                                        'All')
-                                                      ElevatedButton(
-                                                        onPressed: () {
-                                                          setState(() =>
-                                                              _selectedCategory =
-                                                                  'All');
-                                                        },
-                                                        child: const Text(
-                                                            'All Products'),
-                                                      ),
-                                                    if (q.isNotEmpty)
-                                                      OutlinedButton(
-                                                        onPressed: () {
-                                                          _searchController
-                                                              .clear();
-                                                          setState(() =>
-                                                              _searchQuery =
-                                                                  '');
-                                                        },
-                                                        child: const Text(
-                                                            'Clear Search'),
-                                                      ),
-                                                  ],
-                                                ),
-                                              ],
-                                            ),
+                                  child: Text(
+                                    _selectedCategory == 'All'
+                                        ? 'All Products (${filtered.length})'
+                                        : '$_selectedCategory (${filtered.length})',
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      color: PurchoonyColors.ink,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                PopupMenuButton<ProductSortOption>(
+                                  initialValue: _sortOption,
+                                  onSelected: (opt) =>
+                                      setState(() => _sortOption = opt),
+                                  itemBuilder: (context) =>
+                                      ProductSortOption.values
+                                          .map((opt) => PopupMenuItem(
+                                                value: opt,
+                                                child: Text(opt.label),
+                                              ))
+                                          .toList(),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                          color: PurchoonyColors.hairline),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.sort_rounded,
+                                            size: 15,
+                                            color: PurchoonyColors.brandGreen),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          _sortOption.label,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
                                           ),
-                                        )
-                                      : ListView.separated(
-                                          padding: EdgeInsets.fromLTRB(
-                                            10,
-                                            10,
-                                            10,
-                                            itemCount > 0 ? 110 : 24,
-                                          ),
-                                          itemCount: visible.length +
-                                              (widget.repo.hasMoreLiveCatalog &&
-                                                      _selectedCategory ==
-                                                          'All' &&
-                                                      q.isEmpty
-                                                  ? 1
-                                                  : 0),
-                                          separatorBuilder: (_, __) =>
-                                              const SizedBox(height: 10),
-                                          itemBuilder: (context, idx) {
-                                            if (idx >= visible.length) {
-                                              return Center(
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.all(12),
-                                                  child: TextButton.icon(
-                                                    onPressed: widget.repo
-                                                            .isCatalogLoading
-                                                        ? null
-                                                        : () => widget.repo
-                                                            .loadMoreLiveCatalog(),
-                                                    icon: widget.repo
-                                                            .isCatalogLoading
-                                                        ? const SizedBox(
-                                                            width: 14,
-                                                            height: 14,
-                                                            child:
-                                                                CircularProgressIndicator(
-                                                              strokeWidth: 2,
-                                                            ),
-                                                          )
-                                                        : const Icon(
-                                                            Icons
-                                                                .expand_more_rounded,
-                                                            size: 18,
-                                                          ),
-                                                    label: Text(
-                                                      widget.repo
-                                                              .isCatalogLoading
-                                                          ? 'Loading catalogue...'
-                                                          : 'Load more master products',
-                                                    ),
-                                                  ),
-                                                ),
-                                              );
-                                            }
-                                            final item = visible[idx];
-                                            final qty =
-                                                shopCart[item.product.id] ?? 0;
-                                            return _CatalogRow(
-                                              item: item,
-                                              quantity: qty,
-                                              onTap: () {
-                                                Navigator.of(context).push(
-                                                  MaterialPageRoute(
-                                                    builder: (_) =>
-                                                        ProductDetailsScreen(
-                                                      repo: widget.repo,
-                                                      shop: widget.shop,
-                                                      item: item,
-                                                    ),
-                                                  ),
-                                                );
-                                              },
-                                              onChangeQty: (next) =>
-                                                  widget.repo.setCartQuantity(
-                                                widget.shop.id,
-                                                item.product.id,
-                                                next,
-                                              ),
-                                            );
-                                          },
                                         ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                        ),
-                      ],
-                    );
-                  },
+
+                          // Product List or Empty State
+                          Expanded(
+                            child: filtered.isEmpty
+                                ? Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          const Icon(Icons.search_off_rounded,
+                                              size: 48,
+                                              color: PurchoonyColors.inkMuted),
+                                          const SizedBox(height: 12),
+                                          const Text(
+                                            'No products found',
+                                            style: TextStyle(
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w700),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _searchQuery.isNotEmpty
+                                                ? 'No matching items for "$_searchQuery"'
+                                                : 'No items in this category.',
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(
+                                                fontSize: 13,
+                                                color:
+                                                    PurchoonyColors.inkMuted),
+                                          ),
+                                          const SizedBox(height: 16),
+                                          if (_selectedCategory != 'All' ||
+                                              _searchQuery.isNotEmpty)
+                                            ElevatedButton(
+                                              onPressed: () {
+                                                _searchController.clear();
+                                                setState(() {
+                                                  _searchQuery = '';
+                                                  _selectedCategory = 'All';
+                                                });
+                                              },
+                                              child: const Text(
+                                                  'Search in All Products'),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                : ListView.separated(
+                                    padding: const EdgeInsets.all(12),
+                                    itemCount: filtered.length,
+                                    separatorBuilder: (_, __) =>
+                                        const SizedBox(height: 8),
+                                    itemBuilder: (context, index) {
+                                      final item = filtered[index];
+                                      final qty =
+                                          shopCart[item.product.id] ?? 0;
+                                      return _CatalogRow(
+                                        item: item,
+                                        quantity: qty,
+                                        onTapCard: () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  ProductDetailsScreen(
+                                                repo: widget.repo,
+                                                shop: widget.shop,
+                                                item: item,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                        onChangeQty: (newQty) {
+                                          widget.repo.setCartQuantity(
+                                            widget.shop.id,
+                                            item.product.id,
+                                            newQty,
+                                          );
+                                        },
+                                      );
+                                    },
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
-          bottomSheet: itemCount == 0
-              ? null
-              : Container(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                  color: PurchoonyColors.brandGreen,
+
+              // Persistent Checkout Bar at Bottom if Cart has Items
+              if (itemCount > 0)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black12,
+                        blurRadius: 8,
+                        offset: Offset(0, -2),
+                      ),
+                    ],
+                  ),
                   child: SafeArea(
-                    top: false,
                     child: Row(
                       children: [
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '$itemCount item${itemCount > 1 ? 's' : ''} · ${formatRupees(total)}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const Text(
-                                'Cash on Delivery',
-                                style: TextStyle(
-                                  color: Color(0xFFD1FAE5),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '$itemCount items · ${formatRupees(total)}',
+                              style: const TextStyle(
+                                  fontSize: 15, fontWeight: FontWeight.w800),
+                            ),
+                            const Text(
+                              'Cash on Delivery',
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: PurchoonyColors.brandGreen,
+                                  fontWeight: FontWeight.w600),
+                            ),
+                          ],
                         ),
+                        const Spacer(),
                         ElevatedButton(
                           onPressed: () {
                             Navigator.of(context).push(
@@ -704,173 +753,16 @@ class _ShopCatalogScreenState extends State<ShopCatalogScreen> {
                               ),
                             );
                           },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            foregroundColor: PurchoonyColors.brandGreen,
-                            minimumSize: const Size(0, 44),
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                          ),
-                          child: const Text('Review Order'),
+                          child: const Text('Order Review'),
                         ),
                       ],
                     ),
                   ),
                 ),
-        );
-      },
-    );
-  }
-}
-
-class _CategoryTile extends StatelessWidget {
-  const _CategoryTile({
-    required this.category,
-    required this.icon,
-    required this.isSelected,
-    required this.count,
-    required this.isWide,
-    required this.onTap,
-  });
-
-  final String category;
-  final IconData icon;
-  final bool isSelected;
-  final int count;
-  final bool isWide;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    if (isWide) {
-      // Roomy tablet / desktop layout with horizontal text
-      return InkWell(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
-          decoration: BoxDecoration(
-            color: isSelected ? Colors.white : const Color(0xFFF7F8F9),
-            border: Border(
-              left: BorderSide(
-                color: isSelected
-                    ? PurchoonyColors.brandGreen
-                    : Colors.transparent,
-                width: 4,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 20,
-                color: isSelected
-                    ? PurchoonyColors.brandGreen
-                    : PurchoonyColors.inkMuted,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  category == 'All' ? 'All Products' : category,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                    color: isSelected
-                        ? PurchoonyColors.brandGreen
-                        : PurchoonyColors.ink,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? PurchoonyColors.brandGreenSoft
-                      : const Color(0xFFE4E4E7),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '$count',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: isSelected
-                        ? PurchoonyColors.brandGreen
-                        : PurchoonyColors.inkMuted,
-                  ),
-                ),
-              ),
             ],
           ),
-        ),
-      );
-    }
-
-    // Compact mobile navigation rail
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-        decoration: BoxDecoration(
-          color: isSelected ? Colors.white : const Color(0xFFF7F8F9),
-          border: Border(
-            left: BorderSide(
-              color:
-                  isSelected ? PurchoonyColors.brandGreen : Colors.transparent,
-              width: 3.5,
-            ),
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 22,
-              color: isSelected
-                  ? PurchoonyColors.brandGreen
-                  : PurchoonyColors.inkMuted,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              category == 'All' ? 'All' : category,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                color: isSelected
-                    ? PurchoonyColors.brandGreen
-                    : PurchoonyColors.ink,
-                height: 1.15,
-              ),
-            ),
-            const SizedBox(height: 3),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? PurchoonyColors.brandGreenSoft
-                    : const Color(0xFFE4E4E7),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '$count',
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w700,
-                  color: isSelected
-                      ? PurchoonyColors.brandGreen
-                      : PurchoonyColors.inkMuted,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -879,39 +771,38 @@ class _CatalogRow extends StatelessWidget {
   const _CatalogRow({
     required this.item,
     required this.quantity,
+    required this.onTapCard,
     required this.onChangeQty,
-    this.onTap,
   });
 
   final ShopInventoryItem item;
   final int quantity;
+  final VoidCallback onTapCard;
   final ValueChanged<int> onChangeQty;
-  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final stocked = item.isStocked;
     final hasDiscount = item.product.mrp > item.price;
-    final discountPercent = item.product.mrp > 0
+    final discountPercent = hasDiscount
         ? (((item.product.mrp - item.price) / item.product.mrp) * 100).round()
         : 0;
 
     return Card(
-      color: stocked ? Colors.white : const Color(0xFFF9F9FA),
-      clipBehavior: Clip.antiAlias,
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: const BorderSide(color: PurchoonyColors.hairline),
       ),
       child: InkWell(
-        onTap: onTap,
+        onTap: onTapCard,
+        borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(12),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Product thumbnail with veg indicator
+              // Product Thumbnail
               Stack(
                 children: [
                   ProductThumbnail(
@@ -923,58 +814,43 @@ class _CatalogRow extends StatelessWidget {
                   ),
                   if (item.product.isVeg)
                     Positioned(
-                      top: 3,
-                      left: 3,
+                      top: 4,
+                      left: 4,
                       child: Container(
-                        width: 14,
-                        height: 14,
+                        padding: const EdgeInsets.all(2),
                         decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(2),
+                          color: Colors.white.withValues(alpha: 0.9),
+                          borderRadius: BorderRadius.circular(4),
                           border: Border.all(
-                            color: const Color(0xFF16A34A),
-                            width: 1.2,
-                          ),
+                              color: PurchoonyColors.brandGreen, width: 1),
                         ),
-                        child: Center(
-                          child: Container(
-                            width: 6,
-                            height: 6,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF16A34A),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
+                        child: const Icon(Icons.circle,
+                            size: 8, color: PurchoonyColors.brandGreen),
                       ),
                     ),
                 ],
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
 
-              // Product details & pricing
+              // Product Info & Price
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (item.product.brand.trim().isNotEmpty) ...[
-                      Text(
-                        item.product.brand.trim().toUpperCase(),
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          color: PurchoonyColors.inkMuted,
-                          letterSpacing: 0.3,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                    Text(
+                      item.product.brand.toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: PurchoonyColors.inkMuted,
+                        letterSpacing: 0.5,
                       ),
-                      const SizedBox(height: 1),
-                    ],
+                    ),
+                    const SizedBox(height: 2),
                     Text(
                       item.product.name,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                         color: stocked
                             ? PurchoonyColors.ink
@@ -995,14 +871,10 @@ class _CatalogRow extends StatelessWidget {
                       ),
                     ],
                     const SizedBox(height: 6),
-
-                    // Price & Action Button Row
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.end,
-                      runSpacing: 4,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        // Selling price and MRP
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1043,13 +915,11 @@ class _CatalogRow extends StatelessWidget {
                           ],
                         ),
 
-                        // Action button
+                        // Action Button or Stepper
                         if (!stocked)
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3,
-                            ),
+                                horizontal: 7, vertical: 3),
                             decoration: BoxDecoration(
                               color: const Color(0xFFE4E4E7),
                               borderRadius: BorderRadius.circular(6),
@@ -1071,9 +941,8 @@ class _CatalogRow extends StatelessWidget {
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 12),
                               side: const BorderSide(
-                                color: PurchoonyColors.brandGreen,
-                                width: 1.4,
-                              ),
+                                  color: PurchoonyColors.brandGreen,
+                                  width: 1.4),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
                               ),
@@ -1099,15 +968,10 @@ class _CatalogRow extends StatelessWidget {
                                 IconButton(
                                   tooltip: 'Decrease quantity',
                                   onPressed: () => onChangeQty(quantity - 1),
-                                  icon: const Icon(
-                                    Icons.remove,
-                                    color: Colors.white,
-                                    size: 15,
-                                  ),
+                                  icon: const Icon(Icons.remove,
+                                      color: Colors.white, size: 15),
                                   constraints: const BoxConstraints(
-                                    minWidth: 28,
-                                    minHeight: 32,
-                                  ),
+                                      minWidth: 28, minHeight: 32),
                                   padding: EdgeInsets.zero,
                                 ),
                                 Padding(
@@ -1125,15 +989,10 @@ class _CatalogRow extends StatelessWidget {
                                 IconButton(
                                   tooltip: 'Increase quantity',
                                   onPressed: () => onChangeQty(quantity + 1),
-                                  icon: const Icon(
-                                    Icons.add,
-                                    color: Colors.white,
-                                    size: 15,
-                                  ),
+                                  icon: const Icon(Icons.add,
+                                      color: Colors.white, size: 15),
                                   constraints: const BoxConstraints(
-                                    minWidth: 28,
-                                    minHeight: 32,
-                                  ),
+                                      minWidth: 28, minHeight: 32),
                                   padding: EdgeInsets.zero,
                                 ),
                               ],

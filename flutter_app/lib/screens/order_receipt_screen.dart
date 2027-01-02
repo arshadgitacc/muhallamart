@@ -1,33 +1,49 @@
 import 'package:flutter/material.dart';
-
 import '../models/models.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'order_delivered_screen.dart';
 import 'report_issue_screen.dart';
 import 'shop_catalog_screen.dart';
 
-/// Complete Order Details & Cash on Delivery Receipt screen.
-/// Works for both active orders and past (closed/cancelled) orders.
-class OrderReceiptScreen extends StatelessWidget {
+/// Unified Canonical Order Information Screen (Receipt, Tracking & Status Details).
+/// Opening from My Orders, View Receipt, or Track Order all routes here.
+class OrderReceiptScreen extends StatefulWidget {
   const OrderReceiptScreen({
     super.key,
     required this.repo,
     required this.orderId,
+    this.initialShowTracking = false,
   });
 
   final PurchoonyRepository repo;
   final String orderId;
+  final bool initialShowTracking;
+
+  @override
+  State<OrderReceiptScreen> createState() => _OrderReceiptScreenState();
+}
+
+class _OrderReceiptScreenState extends State<OrderReceiptScreen> {
+  late bool _showTracking;
+
+  @override
+  void initState() {
+    super.initState();
+    _showTracking = widget.initialShowTracking;
+  }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: repo,
+      animation: widget.repo,
       builder: (context, _) {
-        final order = repo.findOrder(orderId);
+        final repo = widget.repo;
+        final order = repo.findOrder(widget.orderId);
         if (order == null) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Order Receipt')),
+            appBar: AppBar(title: const Text('Order Details')),
             body: const EmptyStateView(
               icon: Icons.receipt_long_outlined,
               title: 'Order not found',
@@ -38,9 +54,39 @@ class OrderReceiptScreen extends StatelessWidget {
 
         final billDelta = order.adjustedTotal - order.originalTotal;
         final isClosed = order.status == OrderStatus.closed;
-        final isCancelled = order.status == OrderStatus.cancelled;
         final canReportIssue =
             order.status == OrderStatus.delivered || isClosed;
+
+        // Determine tracking timeline steps
+        final steps = <(OrderStatus, String, bool)>[
+          (OrderStatus.placed, 'Order Placed', true),
+          (
+            OrderStatus.reviewing,
+            'Shop Verified Availability',
+            order.status != OrderStatus.placed
+          ),
+          (
+            OrderStatus.packing,
+            'Items Packed by Shop',
+            order.status == OrderStatus.packing ||
+                order.status == OrderStatus.outForDelivery ||
+                order.status == OrderStatus.delivered ||
+                order.status == OrderStatus.closed
+          ),
+          (
+            OrderStatus.outForDelivery,
+            'Out for Delivery',
+            order.status == OrderStatus.outForDelivery ||
+                order.status == OrderStatus.delivered ||
+                order.status == OrderStatus.closed
+          ),
+          (
+            OrderStatus.delivered,
+            'Delivered to Customer',
+            order.status == OrderStatus.delivered ||
+                order.status == OrderStatus.closed
+          ),
+        ];
 
         return Scaffold(
           appBar: AppBar(
@@ -48,7 +94,7 @@ class OrderReceiptScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Receipt · #${order.orderCode}',
+                  'Order · #${order.orderCode}',
                   style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
@@ -64,9 +110,33 @@ class OrderReceiptScreen extends StatelessWidget {
                 ),
               ],
             ),
+            actions: [
+              if (order.status.isActive)
+                TextButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _showTracking = !_showTracking;
+                    });
+                  },
+                  icon: Icon(
+                    _showTracking
+                        ? Icons.receipt_long
+                        : Icons.local_shipping_outlined,
+                    size: 16,
+                    color: PurchoonyColors.brandGreen,
+                  ),
+                  label: Text(
+                    _showTracking ? 'Receipt' : 'Track',
+                    style: const TextStyle(
+                      color: PurchoonyColors.brandGreen,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 130),
             children: [
               // Order Summary Header Card
               Card(
@@ -119,195 +189,164 @@ class OrderReceiptScreen extends StatelessWidget {
                       if (order.closedAt != null) ...[
                         const SizedBox(height: 2),
                         Text(
-                          'Closed ${formatDateTime(order.closedAt!)}',
+                          'Closed & Settled ${formatDateTime(order.closedAt!)}',
                           style: const TextStyle(
                             fontSize: 12.5,
                             color: PurchoonyColors.inkMuted,
                           ),
                         ),
                       ],
-                      if (order.deliveryRating != null) ...[
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            ...List.generate(
-                              5,
-                              (i) => Icon(
-                                i < order.deliveryRating!
-                                    ? Icons.star_rounded
-                                    : Icons.star_outline_rounded,
-                                size: 18,
-                                color: PurchoonyColors.brandGreen,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Rated ${order.deliveryRating}/5',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: PurchoonyColors.ink,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      const Divider(height: 1),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Shop phone: ${order.shopPhone}',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: PurchoonyColors.ink,
-                              ),
-                            ),
-                          ),
-                          TextButton.icon(
-                            onPressed: () =>
-                                callPhoneNumber(context, order.shopPhone),
-                            icon: const Icon(Icons.call_outlined, size: 16),
-                            label: const Text('Call Shop'),
-                          ),
-                        ],
-                      ),
                     ],
                   ),
                 ),
               ),
 
+              // Tracking Section (Collapsible or Brought into Focus)
+              if (_showTracking && order.status.isActive) ...[
+                const SizedBox(height: 14),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Live Order Tracking',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        ...List.generate(steps.length, (i) {
+                          final done = steps[i].$3;
+                          final isCurrent = order.status.isActive &&
+                              done &&
+                              (i == steps.length - 1 || !steps[i + 1].$3);
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 26,
+                                  height: 26,
+                                  decoration: BoxDecoration(
+                                    color: done
+                                        ? PurchoonyColors.brandGreen
+                                        : const Color(0xFFE4E4E7),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Icon(
+                                    isCurrent
+                                        ? Icons.radio_button_checked
+                                        : Icons.check,
+                                    size: 14,
+                                    color: done
+                                        ? Colors.white
+                                        : PurchoonyColors.inkMuted,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Text(
+                                  steps[i].$2,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: done
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: done
+                                        ? PurchoonyColors.ink
+                                        : PurchoonyColors.inkMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 14),
 
-              // Itemized Products List
+              // Line Items Card
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Products in Order',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '${order.items.length} item${order.items.length == 1 ? '' : 's'}',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: PurchoonyColors.inkMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
+                      const Text('Items Ordered',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 12),
                       ...order.items.map((item) {
-                        final isMissing =
+                        final missing =
                             item.availability == ItemAvailability.missing;
-                        final acceptedSub = isMissing &&
-                            item.customerChoice ==
-                                CustomerMissingChoice.acceptedSubstitute &&
-                            item.substituteName != null;
-                        final removed = isMissing && !acceptedSub;
-
-                        return Container(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: const BoxDecoration(
-                            border: Border(
-                              top: BorderSide(color: Color(0xFFF0F0F2)),
-                            ),
-                          ),
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               ProductThumbnail(
-                                name: acceptedSub && item.substituteName != null
+                                name: missing &&
+                                        item.customerChoice ==
+                                            CustomerMissingChoice
+                                                .acceptedSubstitute &&
+                                        item.substituteName != null
                                     ? item.substituteName!
                                     : item.productName,
-                                size: 48,
-                                borderRadius: 10,
-                                dimmed: removed,
+                                size: 42,
+                                borderRadius: 9,
+                                dimmed: missing &&
+                                    item.customerChoice !=
+                                        CustomerMissingChoice
+                                            .acceptedSubstitute,
                               ),
-                              const SizedBox(width: 12),
+                              const SizedBox(width: 10),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      '${item.productName} · ${item.packSize}',
+                                      '${item.productName} ${item.packSize} (x${item.quantity})',
                                       style: TextStyle(
                                         fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        decoration: removed
+                                        decoration: missing
                                             ? TextDecoration.lineThrough
                                             : null,
-                                        color: removed
+                                        color: missing
                                             ? PurchoonyColors.inkMuted
                                             : PurchoonyColors.ink,
                                       ),
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item.isLooseWeight && item.finalWeightKg != null
-                                          ? '${formatRupees(item.unitPrice)}/kg × ${item.finalWeightKg!.toStringAsFixed(2)} kg'
-                                          : '${formatRupees(item.unitPrice)} × ${item.quantity}',
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        color: PurchoonyColors.inkMuted,
-                                      ),
-                                    ),
-                                    if (acceptedSub) ...[
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        'Replaced with ${item.substituteName} (${formatRupees(item.substitutePrice ?? item.unitPrice)} × ${item.quantity})',
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: PurchoonyColors.brandGreen,
-                                        ),
-                                      ),
-                                    ] else if (isMissing &&
+                                    if (missing &&
                                         item.substituteName != null) ...[
-                                      const SizedBox(height: 3),
+                                      const SizedBox(height: 2),
                                       Text(
-                                        'Suggested substitute: ${item.substituteName} (${formatRupees(item.substitutePrice ?? 0)})',
+                                        'Substitute: ${item.substituteName} (${formatRupees(item.substitutePrice ?? 0)})',
                                         style: const TextStyle(
-                                          fontSize: 12,
+                                          fontSize: 12.5,
+                                          color: PurchoonyColors.brandGreen,
                                           fontWeight: FontWeight.w600,
-                                          color: PurchoonyColors.warningInk,
-                                        ),
-                                      ),
-                                    ] else if (removed) ...[
-                                      const SizedBox(height: 3),
-                                      const Text(
-                                        'Out of stock · Removed from bill',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: PurchoonyColors.danger,
                                         ),
                                       ),
                                     ],
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 12),
                               Text(
-                                removed
-                                    ? '₹0'
+                                missing
+                                    ? 'Missing'
                                     : formatRupees(item.lineTotal),
                                 style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                  color: removed
-                                      ? PurchoonyColors.inkMuted
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: missing
+                                      ? PurchoonyColors.danger
                                       : PurchoonyColors.ink,
                                 ),
                               ),
@@ -322,60 +361,45 @@ class OrderReceiptScreen extends StatelessWidget {
 
               const SizedBox(height: 14),
 
-              // Bill Summary Card
+              // Bill Breakdown & Payment
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Bill Summary',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                      const Text('Bill & Payment Breakdown',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 12),
                       _ReceiptRow(
-                        label: 'Original item total',
+                        label: 'Original Items Total',
                         value: formatRupees(order.originalTotal),
                       ),
                       if (billDelta != 0) ...[
                         const SizedBox(height: 6),
                         _ReceiptRow(
-                          label: billDelta < 0
-                              ? 'Missing / removed adjustment'
-                              : 'Substitute price adjustment',
-                          value: billDelta < 0
-                              ? '−${formatRupees(billDelta.abs())}'
-                              : '+${formatRupees(billDelta)}',
-                          valueColor: billDelta < 0
-                              ? PurchoonyColors.brandGreen
-                              : PurchoonyColors.warningInk,
+                          label: 'Missing Items Deduction',
+                          value: formatRupees(billDelta),
+                          valueColor: PurchoonyColors.danger,
                         ),
                       ],
                       const SizedBox(height: 6),
                       const _ReceiptRow(
-                        label: 'Local delivery fee',
-                        value: 'Free',
+                        label: 'Delivery Charge',
+                        value: 'FREE',
+                        valueColor: PurchoonyColors.brandGreen,
                       ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 10),
-                        child: Divider(height: 1),
-                      ),
+                      const SizedBox(height: 10),
+                      const Divider(height: 1),
+                      const SizedBox(height: 10),
                       _ReceiptRow(
-                        label: isCancelled
-                            ? 'Cancelled total'
-                            : order.paymentMethod == PaymentMethod.khata
-                                ? 'Added to Monthly Khata'
-                                : (isClosed
-                                    ? 'Cash paid on delivery'
-                                    : 'Total cash to pay on delivery'),
-                        value: isCancelled
-                            ? '₹0'
-                            : formatRupees(order.adjustedTotal),
+                        label: order.paymentMethod == PaymentMethod.khata
+                            ? 'Monthly Khata Total'
+                            : 'Cash on Delivery Total',
+                        value: formatRupees(order.adjustedTotal),
                         emphasize: true,
+                        valueColor: PurchoonyColors.brandGreen,
                       ),
                     ],
                   ),
@@ -384,46 +408,37 @@ class OrderReceiptScreen extends StatelessWidget {
 
               const SizedBox(height: 14),
 
-              // Delivery Details Card
+              // Delivery & Notes Details
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Delivery Details',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                      const Text('Delivery & Address',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 10),
-                      _DetailLine(
-                        icon: Icons.person_outline_rounded,
-                        text: '${order.customerName} · ${order.customerPhone}',
-                      ),
-                      const SizedBox(height: 8),
                       _DetailLine(
                         icon: Icons.location_on_outlined,
                         text: order.deliveryAddress,
                       ),
+                      const SizedBox(height: 8),
+                      _DetailLine(
+                        icon: Icons.access_time_rounded,
+                        text: 'Slot: ${order.deliverySlot.label}',
+                      ),
                       if (order.deliveryNote.trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
                         _DetailLine(
-                          icon: Icons.note_outlined,
-                          text: 'Note: ${order.deliveryNote}',
+                          icon: Icons.notes_rounded,
+                          text: 'Delivery note: ${order.deliveryNote}',
                         ),
                       ],
-                      const SizedBox(height: 8),
-                      _DetailLine(
-                        icon: Icons.schedule_outlined,
-                        text: 'Slot: ${order.deliverySlot.label}',
-                      ),
                       if (order.voiceOrListNote.trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
                         _DetailLine(
-                          icon: Icons.edit_note_outlined,
+                          icon: Icons.mic_rounded,
                           text: 'List note: ${order.voiceOrListNote}',
                         ),
                       ],
@@ -437,10 +452,9 @@ class OrderReceiptScreen extends StatelessWidget {
                 ),
               ),
 
-              const SizedBox(height: 14),
-
-              // Full Order Activity History
-              if (order.logs.isNotEmpty)
+              // Order Activity History
+              if (order.logs.isNotEmpty) ...[
+                const SizedBox(height: 14),
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -448,7 +462,7 @@ class OrderReceiptScreen extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Order Timeline & Updates',
+                          'Order Timeline & Status History',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
@@ -512,6 +526,7 @@ class OrderReceiptScreen extends StatelessWidget {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           bottomNavigationBar: SafeArea(
@@ -519,7 +534,8 @@ class OrderReceiptScreen extends StatelessWidget {
               padding: const EdgeInsets.all(16),
               decoration: const BoxDecoration(
                 color: Colors.white,
-                border: Border(top: BorderSide(color: PurchoonyColors.hairline)),
+                border:
+                    Border(top: BorderSide(color: PurchoonyColors.hairline)),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -534,7 +550,8 @@ class OrderReceiptScreen extends StatelessWidget {
                         if (match.isEmpty) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('This shop is currently unavailable.'),
+                              content:
+                                  Text('This shop is currently unavailable.'),
                             ),
                           );
                           return;
@@ -553,7 +570,26 @@ class OrderReceiptScreen extends StatelessWidget {
                       label: const Text('Reorder These Items'),
                     ),
                   ),
-                  if (canReportIssue)
+                  if (order.status == OrderStatus.delivered) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 44,
+                      child: OutlinedButton(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => OrderDeliveredScreen(
+                                  repo: repo, orderId: order.id),
+                            ),
+                          );
+                        },
+                        child: const Text('Confirm Received & Close Order'),
+                      ),
+                    ),
+                  ],
+                  if (canReportIssue) ...[
+                    const SizedBox(height: 4),
                     TextButton(
                       onPressed: () {
                         Navigator.of(context).push(
@@ -571,6 +607,7 @@ class OrderReceiptScreen extends StatelessWidget {
                         ),
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -605,9 +642,7 @@ class _ReceiptRow extends StatelessWidget {
             style: TextStyle(
               fontSize: emphasize ? 14.5 : 13.5,
               fontWeight: emphasize ? FontWeight.w700 : FontWeight.w400,
-              color: emphasize
-                  ? PurchoonyColors.ink
-                  : PurchoonyColors.inkMuted,
+              color: emphasize ? PurchoonyColors.ink : PurchoonyColors.inkMuted,
             ),
           ),
         ),
@@ -626,7 +661,6 @@ class _ReceiptRow extends StatelessWidget {
 
 class _DetailLine extends StatelessWidget {
   const _DetailLine({required this.icon, required this.text});
-
   final IconData icon;
   final String text;
 
