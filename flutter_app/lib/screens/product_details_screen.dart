@@ -512,9 +512,10 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             formatRupees(liveItem.price),
@@ -525,7 +526,6 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                             ),
                           ),
                           if (hasDiscount) ...[
-                            const SizedBox(width: 10),
                             Text(
                               formatRupees(product.mrp),
                               style: const TextStyle(
@@ -534,7 +534,6 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                                 color: PurchoonyColors.inkMuted,
                               ),
                             ),
-                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 7, vertical: 2),
@@ -552,7 +551,6 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                               ),
                             ),
                           ] else if (product.mrp > 0) ...[
-                            const SizedBox(width: 10),
                             Text(
                               'MRP ${formatRupees(product.mrp)}',
                               style: const TextStyle(
