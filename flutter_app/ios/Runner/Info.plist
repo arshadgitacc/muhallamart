@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Purchoony uses the camera to capture master product photographs for the catalogue.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Purchoony uses your photo library to select master product photographs for the catalogue.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

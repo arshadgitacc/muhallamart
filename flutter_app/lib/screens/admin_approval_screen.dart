@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../services/purchoony_repository.dart';
 import '../theme/purchoony_theme.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/product_image_manager.dart';
 
 /// Local / Demo Admin Approval Screen allowing authorized administrators
 /// to view pending shop applications, review details, approve them,
@@ -23,7 +24,15 @@ class AdminApprovalScreen extends StatefulWidget {
 }
 
 class _AdminApprovalScreenState extends State<AdminApprovalScreen> {
-  int _tabIndex = 0; // 0 = Pending, 1 = Approved, 2 = Rejected
+  int _tabIndex = 0; // 0 = Pending, 1 = Approved, 2 = Rejected, 3 = Products
+  final TextEditingController _productSearchCtrl = TextEditingController();
+  String _productQuery = '';
+
+  @override
+  void dispose() {
+    _productSearchCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _showRejectDialog(ShopOnboardingRequest req) async {
     final noteCtrl = TextEditingController();
@@ -161,12 +170,21 @@ class _AdminApprovalScreenState extends State<AdminApprovalScreen> {
                         onTap: () => setState(() => _tabIndex = 2),
                       ),
                     ),
+                    Expanded(
+                      child: _AdminTab(
+                        label: 'Products (${widget.repo.masterProducts.length})',
+                        selected: _tabIndex == 3,
+                        onTap: () => setState(() => _tabIndex = 3),
+                      ),
+                    ),
                   ],
                 ),
               ),
             ),
           ),
-          body: currentList.isEmpty
+          body: _tabIndex == 3
+              ? _buildProductsTab(context)
+              : currentList.isEmpty
               ? EmptyStateView(
                   icon: _tabIndex == 0
                       ? Icons.task_alt_outlined
@@ -297,6 +315,149 @@ class _AdminApprovalScreenState extends State<AdminApprovalScreen> {
       },
     );
   }
+
+  Widget _buildProductsTab(BuildContext context) {
+    final query = _productQuery.trim().toLowerCase();
+    final filtered = widget.repo.masterProducts.where((p) {
+      if (query.isEmpty) return true;
+      return p.name.toLowerCase().contains(query) ||
+          p.brand.toLowerCase().contains(query) ||
+          p.category.toLowerCase().contains(query) ||
+          (p.barcode?.toLowerCase().contains(query) ?? false);
+    }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          child: TextField(
+            controller: _productSearchCtrl,
+            onChanged: (value) => setState(() => _productQuery = value),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded),
+              hintText: 'Search master products by name, brand, or barcode',
+              suffixIcon: _productQuery.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      onPressed: () {
+                        _productSearchCtrl.clear();
+                        setState(() => _productQuery = '');
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: filtered.isEmpty
+              ? const EmptyStateView(
+                  icon: Icons.inventory_2_outlined,
+                  title: 'No matching products',
+                  subtitle: 'Adjust your search to manage master product images.',
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (context, idx) {
+                    final product = filtered[idx];
+                    final galleryCount = product.orderedImages.length;
+                    final primary = product.primaryImage;
+                    final demoBytes = primary != null
+                        ? widget.repo.localPreviewBytesForImage(primary.imageUrl)
+                        : null;
+
+                    return Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            demoBytes != null
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: SizedBox(
+                                      width: 52,
+                                      height: 52,
+                                      child: Image.memory(
+                                        demoBytes,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                  )
+                                : ProductThumbnail(
+                                    name: product.name,
+                                    imageUrl: product.primaryImageUrl,
+                                    size: 52,
+                                  ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    product.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${product.brand.isNotEmpty ? "${product.brand} · " : ""}${product.packSize}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: PurchoonyColors.inkMuted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    galleryCount == 0
+                                        ? (product.imageUrl != null
+                                            ? 'Legacy cover only · 0 gallery photos'
+                                            : 'No gallery photos')
+                                        : '$galleryCount gallery photo(s)',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: PurchoonyColors.brandGreen,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => ProductImageManagerScreen(
+                                      repo: widget.repo,
+                                      productId: product.id,
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(
+                                Icons.collections_outlined,
+                                size: 16,
+                              ),
+                              label: const Text('Images'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
 }
 
 class _AdminTab extends StatelessWidget {
@@ -316,7 +477,7 @@ class _AdminTab extends StatelessWidget {
       onTap: onTap,
       child: Container(
         alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
         decoration: BoxDecoration(
           border: Border(
             bottom: BorderSide(
@@ -327,8 +488,10 @@ class _AdminTab extends StatelessWidget {
         ),
         child: Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontSize: 13,
+            fontSize: 12,
             fontWeight: FontWeight.w700,
             color: selected ? Colors.white : const Color(0xFF94A3B8),
           ),

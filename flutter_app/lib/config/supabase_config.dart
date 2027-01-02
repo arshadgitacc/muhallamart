@@ -74,4 +74,24 @@ class SupabaseConfig {
   /// Development-only Local Demo Auth guard.
   /// Strictly hidden in release builds and whenever Supabase Auth mode is enabled.
   static bool get allowLocalDemoAuth => !kReleaseMode && !enableSupabaseAuth;
+
+  /// Phase 7.2 Supabase Storage bucket used for master product images.
+  /// Override at build time via `--dart-define=PURCHOONY_PRODUCT_IMAGES_BUCKET=...`.
+  static const String productImagesBucket = String.fromEnvironment(
+    'PURCHOONY_PRODUCT_IMAGES_BUCKET',
+    defaultValue: 'product-images',
+  );
+
+  /// Maximum allowed file size per uploaded product photograph (5 MB).
+  static const int maxProductImageBytes = 5 * 1024 * 1024;
+
+  /// Maximum number of images accepted in a single upload batch.
+  static const int maxImagesPerUploadBatch = 10;
+
+  /// Strict allowlist of image MIME types accepted for product uploads.
+  static const List<String> allowedProductImageMimeTypes = <String>[
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+  ];
 }

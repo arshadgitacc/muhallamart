@@ -7,6 +7,7 @@ import '../models/models.dart';
 import 'auth_data_source.dart';
 import 'catalog_data_source.dart';
 import 'operational_data_source.dart';
+import 'product_image_service.dart';
 import 'scan_feedback.dart';
 import 'supabase_service.dart';
 
@@ -44,6 +45,7 @@ class PurchoonyRepository extends ChangeNotifier {
     CatalogDataSource? catalogDataSource,
     OperationalDataSource? operationalDataSource,
     AuthDataSource? authDataSource,
+    ProductImageManagerService? productImageManagerService,
     AuthMode? authMode,
     bool? allowLocalDemoAuth,
     bool autoLoadLiveCatalog = true,
@@ -71,7 +73,16 @@ class PurchoonyRepository extends ChangeNotifier {
         _catalogDataSource = catalogDataSource ??
             PurchoonyRepository._createDefaultCatalogDataSource(),
         _operationalDataSource =
-            operationalDataSource ?? LocalOperationalDataSource() {
+            operationalDataSource ?? LocalOperationalDataSource(),
+        _productImageManagerService = productImageManagerService ??
+            ((authMode ??
+                        authDataSource?.mode ??
+                        (SupabaseConfig.shouldUseSupabaseAuth
+                            ? AuthMode.supabaseAuth
+                            : AuthMode.localDemo)) ==
+                    AuthMode.supabaseAuth
+                ? SupabaseProductImageManagerService()
+                : LocalDemoProductImageManagerService()) {
     _seedDemoData();
     _subscribeToAuthEvents();
     if (autoLoadLiveCatalog) {
@@ -85,6 +96,7 @@ class PurchoonyRepository extends ChangeNotifier {
   final SupabaseService _supabase = SupabaseService();
   final CatalogDataSource _catalogDataSource;
   final OperationalDataSource _operationalDataSource;
+  final ProductImageManagerService _productImageManagerService;
   StreamSubscription<AuthEvent>? _authSubscription;
 
   static CatalogDataSource _createDefaultCatalogDataSource() {
@@ -1749,6 +1761,132 @@ class PurchoonyRepository extends ChangeNotifier {
       return imageSource.fetchPrimaryProductImage(id);
     }
     return primaryImageForProduct(id);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 7.2 — Admin-only Master Product Image Upload & Management
+  // ---------------------------------------------------------------------------
+
+  /// Strictly enforces that only verified platform admins (or dev-only local
+  /// demo admins) may manage master product images. Customers and shopkeepers
+  /// are always denied.
+  bool get canManageMasterProductImages => canAccessAdminPanel;
+
+  /// True when image uploads run as in-memory local demo previews instead of
+  /// uploading to Supabase Storage.
+  bool get isProductImageDemoMode => _productImageManagerService.isLocalDemo;
+
+  Uint8List? localPreviewBytesForImage(String imageUrl) =>
+      _productImageManagerService.previewBytesForReference(imageUrl);
+
+  void _requireProductImageAdmin() {
+    if (!canManageMasterProductImages) {
+      throw ProductImageUnauthorizedException();
+    }
+  }
+
+  Future<ProductImageBatchUploadResult> uploadProductImages(
+    String productId,
+    List<PickedProductImageFile> files, {
+    String? altText,
+    void Function(ProductImageUploadProgress progress)? onProgress,
+  }) async {
+    _requireProductImageAdmin();
+    final id = productId.trim();
+    final idx = masterProducts.indexWhere((p) => p.id == id);
+    if (idx == -1) {
+      throw StateError('Master product not found: $id');
+    }
+    final result = await _productImageManagerService.uploadImages(
+      masterProductId: id,
+      files: files,
+      existingImages: masterProducts[idx].orderedImages,
+      altText: altText ?? masterProducts[idx].name,
+      onProgress: onProgress,
+    );
+    if (_disposed) return result;
+    if (_replaceCachedProductImages(id, result.updatedGallery)) {
+      if (!result.isLocalDemo) {
+        _schedulePersist();
+      }
+      notifyListeners();
+    }
+    return result;
+  }
+
+  Future<List<MasterProductImage>> setPrimaryProductImage(
+    String productId,
+    String imageId,
+  ) async {
+    _requireProductImageAdmin();
+    final id = productId.trim();
+    final idx = masterProducts.indexWhere((p) => p.id == id);
+    if (idx == -1) {
+      throw StateError('Master product not found: $id');
+    }
+    final updated = await _productImageManagerService.setPrimaryImage(
+      masterProductId: id,
+      imageId: imageId,
+      existingImages: masterProducts[idx].orderedImages,
+    );
+    if (_disposed) return updated;
+    if (_replaceCachedProductImages(id, updated)) {
+      if (!isProductImageDemoMode) {
+        _schedulePersist();
+      }
+      notifyListeners();
+    }
+    return updated;
+  }
+
+  Future<List<MasterProductImage>> reorderProductImages(
+    String productId,
+    List<String> orderedImageIds,
+  ) async {
+    _requireProductImageAdmin();
+    final id = productId.trim();
+    final idx = masterProducts.indexWhere((p) => p.id == id);
+    if (idx == -1) {
+      throw StateError('Master product not found: $id');
+    }
+    final updated = await _productImageManagerService.reorderImages(
+      masterProductId: id,
+      orderedImageIds: orderedImageIds,
+      existingImages: masterProducts[idx].orderedImages,
+    );
+    if (_disposed) return updated;
+    if (_replaceCachedProductImages(id, updated)) {
+      if (!isProductImageDemoMode) {
+        _schedulePersist();
+      }
+      notifyListeners();
+    }
+    return updated;
+  }
+
+  Future<ProductImageDeleteResult> deleteProductImage(
+    String productId,
+    String imageId,
+  ) async {
+    _requireProductImageAdmin();
+    final id = productId.trim();
+    final idx = masterProducts.indexWhere((p) => p.id == id);
+    if (idx == -1) {
+      throw StateError('Master product not found: $id');
+    }
+    final result = await _productImageManagerService.deleteImage(
+      masterProductId: id,
+      imageId: imageId,
+      existingImages: masterProducts[idx].orderedImages,
+    );
+    if (_disposed) return result;
+    if (_replaceCachedProductImages(id, result.updatedGallery)) {
+      if (!result.isLocalDemo) {
+        _schedulePersist();
+      }
+      notifyListeners();
+    }
+    return result;
   }
 
   bool _replaceCachedProductImages(
