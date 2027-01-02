@@ -35,9 +35,19 @@ abstract class CatalogDataSource {
   Future<MasterProduct?> findByBarcode(String barcode);
 }
 
-/// Read-only PostgREST adapter for `public.master_products` (`is_active = true`).
+/// Optional read-only capability interface for Phase 7.1 multi-image retrieval.
+/// Kept separate from [CatalogDataSource] so existing fakes remain compatible.
+abstract class ProductImageCatalogDataSource {
+  Future<MasterProduct?> fetchProductById(String productId);
+  Future<List<MasterProductImage>> fetchProductImages(String masterProductId);
+  Future<MasterProductImage?> fetchPrimaryProductImage(String masterProductId);
+}
+
+/// Read-only PostgREST adapter for `public.master_products` (`is_active = true`)
+/// and its Phase 7.1 child gallery `public.master_product_images`.
 /// Uses paginated queries with server-side filtering and never mutates DB rows.
-class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
+class SupabaseReadOnlyCatalogDataSource
+    implements CatalogDataSource, ProductImageCatalogDataSource {
   SupabaseReadOnlyCatalogDataSource({
     String? baseUrl,
     String? publishableKey,
@@ -51,11 +61,18 @@ class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
   final String _publishableKey;
   final http.Client _client;
 
-  static const String _selectColumns =
+  static const String _imageColumns =
+      'id,master_product_id,image_url,display_order,is_primary,alt_text,'
+      'created_at,updated_at';
+
+  static const String _legacySelectColumns =
       'id,slug,sku,barcode_ean,category_id,brand_id,name,weight_label,'
       'net_weight_value,net_weight_unit,default_mrp,default_price,is_veg,'
       'tagline,description,ingredients,image_url,badge,is_featured,'
       'search_tags,is_active,categories(id,name),brands(id,name)';
+
+  static const String _selectColumnsWithImages =
+      '$_legacySelectColumns,master_product_images($_imageColumns)';
 
   Map<String, String> get _headers {
     final headers = <String, String>{
@@ -86,8 +103,7 @@ class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
       );
     }
 
-    final params = <String, String>{
-      'select': _selectColumns,
+    final baseParams = <String, String>{
       'is_active': 'eq.true',
       'order': 'is_featured.desc,name.asc',
       'limit': '$limit',
@@ -98,18 +114,16 @@ class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
     if (trimmed.isNotEmpty) {
       final safe = _sanitizePostgrestToken(trimmed);
       if (safe.isNotEmpty) {
-        params['or'] =
+        baseParams['or'] =
             '(name.ilike.*$safe*,weight_label.ilike.*$safe*,slug.ilike.*$safe*)';
       }
     }
 
-    final uri = Uri.parse('$_baseUrl/rest/v1/master_products')
-        .replace(queryParameters: params);
-
     try {
-      final response = await _client
-          .get(uri, headers: _headers)
-          .timeout(const Duration(seconds: 10));
+      final response = await _getMasterProductsWithImageFallback(
+        baseParams: baseParams,
+        timeout: const Duration(seconds: 10),
+      );
 
       if (response.statusCode != 200 && response.statusCode != 206) {
         return CatalogPageResult(
@@ -162,11 +176,107 @@ class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
     final code = barcode.trim();
     if (code.isEmpty || !SupabaseConfig.isCatalogueConfigured) return null;
 
-    final uri = Uri.parse('$_baseUrl/rest/v1/master_products').replace(
+    try {
+      final response = await _getMasterProductsWithImageFallback(
+        baseParams: {
+          'is_active': 'eq.true',
+          'barcode_ean': 'eq.$code',
+          'limit': '1',
+        },
+        timeout: const Duration(seconds: 8),
+      );
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        return null;
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is List &&
+          decoded.isNotEmpty &&
+          decoded.first is Map<String, dynamic>) {
+        return MasterProduct.fromSupabaseJson(
+          decoded.first as Map<String, dynamic>,
+        );
+      }
+    } catch (_) {
+      // Preserve offline/local lookup on transient network failure.
+    }
+    return null;
+  }
+
+  @override
+  Future<MasterProduct?> fetchProductById(String productId) async {
+    final id = productId.trim();
+    if (id.isEmpty || !SupabaseConfig.isCatalogueConfigured) return null;
+
+    try {
+      final response = await _getMasterProductsWithImageFallback(
+        baseParams: {
+          'id': 'eq.$id',
+          'is_active': 'eq.true',
+          'limit': '1',
+        },
+        timeout: const Duration(seconds: 8),
+      );
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        return null;
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is List &&
+          decoded.isNotEmpty &&
+          decoded.first is Map<String, dynamic>) {
+        return MasterProduct.fromSupabaseJson(
+          decoded.first as Map<String, dynamic>,
+        );
+      }
+    } catch (_) {
+      // Preserve cached/offline product when network is unavailable.
+    }
+    return null;
+  }
+
+  @override
+  Future<List<MasterProductImage>> fetchProductImages(
+    String masterProductId,
+  ) async {
+    final id = masterProductId.trim();
+    if (id.isEmpty || !SupabaseConfig.isCatalogueConfigured) return const [];
+
+    final uri = Uri.parse('$_baseUrl/rest/v1/master_product_images').replace(
       queryParameters: {
-        'select': _selectColumns,
-        'is_active': 'eq.true',
-        'barcode_ean': 'eq.$code',
+        'select': _imageColumns,
+        'master_product_id': 'eq.$id',
+        'order': 'display_order.asc,is_primary.desc,created_at.asc,id.asc',
+      },
+    );
+
+    try {
+      final response = await _client
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        return const [];
+      }
+      final decoded = jsonDecode(response.body);
+      return MasterProductImage.parseSupabaseList(
+        decoded,
+        fallbackProductId: id,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<MasterProductImage?> fetchPrimaryProductImage(
+    String masterProductId,
+  ) async {
+    final id = masterProductId.trim();
+    if (id.isEmpty || !SupabaseConfig.isCatalogueConfigured) return null;
+
+    final uri = Uri.parse('$_baseUrl/rest/v1/master_product_images').replace(
+      queryParameters: {
+        'select': _imageColumns,
+        'master_product_id': 'eq.$id',
+        'order': 'is_primary.desc,display_order.asc,created_at.asc,id.asc',
         'limit': '1',
       },
     );
@@ -179,15 +289,48 @@ class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
         return null;
       }
       final decoded = jsonDecode(response.body);
-      if (decoded is List && decoded.isNotEmpty && decoded.first is Map<String, dynamic>) {
-        return MasterProduct.fromSupabaseJson(
-          decoded.first as Map<String, dynamic>,
-        );
-      }
+      final parsed = MasterProductImage.parseSupabaseList(
+        decoded,
+        fallbackProductId: id,
+      );
+      return parsed.isEmpty ? null : parsed.first;
     } catch (_) {
-      // Preserve offline/local lookup on transient network failure.
+      return null;
     }
-    return null;
+  }
+
+  Future<http.Response> _getMasterProductsWithImageFallback({
+    required Map<String, String> baseParams,
+    required Duration timeout,
+  }) async {
+    final embedUri = Uri.parse('$_baseUrl/rest/v1/master_products').replace(
+      queryParameters: {
+        'select': _selectColumnsWithImages,
+        ...baseParams,
+      },
+    );
+    final response = await _client.get(embedUri, headers: _headers).timeout(timeout);
+    if ((response.statusCode == 400 || response.statusCode == 404) &&
+        _isMissingImageRelationError(response.body)) {
+      final fallbackUri = Uri.parse('$_baseUrl/rest/v1/master_products').replace(
+        queryParameters: {
+          'select': _legacySelectColumns,
+          ...baseParams,
+        },
+      );
+      return _client.get(fallbackUri, headers: _headers).timeout(timeout);
+    }
+    return response;
+  }
+
+  bool _isMissingImageRelationError(String body) {
+    final lower = body.toLowerCase();
+    return lower.contains('master_product_images') &&
+        (lower.contains('relationship') ||
+            lower.contains('does not exist') ||
+            lower.contains('schema cache') ||
+            lower.contains('pgrst200') ||
+            lower.contains('pgrst205'));
   }
 
   String _sanitizePostgrestToken(String input) {
@@ -220,7 +363,8 @@ class SupabaseReadOnlyCatalogDataSource implements CatalogDataSource {
 }
 
 /// Offline / fallback data source backed by the bundled local demo items.
-class LocalDemoCatalogDataSource implements CatalogDataSource {
+class LocalDemoCatalogDataSource
+    implements CatalogDataSource, ProductImageCatalogDataSource {
   const LocalDemoCatalogDataSource();
 
   static const List<MasterProduct> seededDemoProducts = [
@@ -390,5 +534,31 @@ class LocalDemoCatalogDataSource implements CatalogDataSource {
       if (item.barcode == code) return item;
     }
     return null;
+  }
+
+  @override
+  Future<MasterProduct?> fetchProductById(String productId) async {
+    final id = productId.trim();
+    if (id.isEmpty) return null;
+    for (final item in seededDemoProducts) {
+      if (item.id == id) return item;
+    }
+    return null;
+  }
+
+  @override
+  Future<List<MasterProductImage>> fetchProductImages(
+    String masterProductId,
+  ) async {
+    final product = await fetchProductById(masterProductId);
+    return product?.orderedImages ?? const [];
+  }
+
+  @override
+  Future<MasterProductImage?> fetchPrimaryProductImage(
+    String masterProductId,
+  ) async {
+    final product = await fetchProductById(masterProductId);
+    return product?.primaryImage;
   }
 }

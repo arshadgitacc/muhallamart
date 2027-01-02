@@ -703,6 +703,198 @@ class KiranaShop {
 
 double _degToRad(double deg) => deg * (math.pi / 180.0);
 
+/// Represents a single photograph record from `public.master_product_images`.
+/// Supports both full HTTP(S) URLs and relative storage object references.
+class MasterProductImage {
+  const MasterProductImage({
+    required this.id,
+    required this.masterProductId,
+    required this.imageUrl,
+    this.displayOrder = 0,
+    this.isPrimary = false,
+    this.altText,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String masterProductId;
+  final String imageUrl;
+  final int displayOrder;
+  final bool isPrimary;
+  final String? altText;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  /// Sanitizes either an HTTP(S) image URL or a relative storage reference
+  /// (rejecting empty strings, placeholder tokens, and unsafe URI schemes).
+  static String? sanitizeUrlOrReference(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.contains('YOUR_PROJECT_REF')) return null;
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('javascript:') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('vbscript:') ||
+        lower.startsWith('file:')) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  /// Returns a validated HTTP(S) URL suitable for `Image.network`, or `null`
+  /// when [imageUrl] is a storage reference or invalid URL.
+  String? get networkUrl => MasterProduct.sanitizeImageUrl(imageUrl);
+
+  /// Deterministic gallery comparator matching the DB index order:
+  /// `display_order ASC, is_primary DESC, created_at ASC, id ASC`.
+  static int compareDeterministic(MasterProductImage a, MasterProductImage b) {
+    final orderCmp = a.displayOrder.compareTo(b.displayOrder);
+    if (orderCmp != 0) return orderCmp;
+    if (a.isPrimary != b.isPrimary) return a.isPrimary ? -1 : 1;
+    if (a.createdAt != null && b.createdAt != null) {
+      final tsCmp = a.createdAt!.compareTo(b.createdAt!);
+      if (tsCmp != 0) return tsCmp;
+    } else if (a.createdAt != null) {
+      return -1;
+    } else if (b.createdAt != null) {
+      return 1;
+    }
+    return a.id.compareTo(b.id);
+  }
+
+  /// Filters out invalid image references, sorts deterministically, and
+  /// defensively enforces at most one primary image (matching the DB constraint).
+  static List<MasterProductImage> normalizeList(
+    Iterable<MasterProductImage> rawImages,
+  ) {
+    final valid = <MasterProductImage>[];
+    for (final img in rawImages) {
+      final safe = sanitizeUrlOrReference(img.imageUrl);
+      if (safe == null) continue;
+      valid.add(
+        safe == img.imageUrl ? img : img.copyWith(imageUrl: safe),
+      );
+    }
+    valid.sort(compareDeterministic);
+
+    bool primarySeen = false;
+    final normalized = <MasterProductImage>[];
+    for (final img in valid) {
+      if (img.isPrimary) {
+        if (!primarySeen) {
+          primarySeen = true;
+          normalized.add(img);
+        } else {
+          normalized.add(img.copyWith(isPrimary: false));
+        }
+      } else {
+        normalized.add(img);
+      }
+    }
+    return List.unmodifiable(normalized);
+  }
+
+  static List<MasterProductImage> parseSupabaseList(
+    dynamic raw, {
+    String fallbackProductId = '',
+  }) {
+    if (raw is! List) return const [];
+    final parsed = <MasterProductImage>[];
+    for (final entry in raw) {
+      if (entry is Map<String, dynamic>) {
+        final item = MasterProductImage.fromSupabaseJson(
+          entry,
+          fallbackProductId: fallbackProductId,
+        );
+        if (item != null) parsed.add(item);
+      }
+    }
+    return normalizeList(parsed);
+  }
+
+  static MasterProductImage? fromSupabaseJson(
+    Map<String, dynamic> json, {
+    String fallbackProductId = '',
+  }) {
+    final safeUrl = sanitizeUrlOrReference(json['image_url'] as String?);
+    if (safeUrl == null) return null;
+    final rawOrder = (json['display_order'] as num?)?.toInt() ?? 0;
+    return MasterProductImage(
+      id: (json['id'] as String?)?.trim() ?? '',
+      masterProductId:
+          (json['master_product_id'] as String?)?.trim().isNotEmpty == true
+              ? (json['master_product_id'] as String).trim()
+              : fallbackProductId,
+      imageUrl: safeUrl,
+      displayOrder: rawOrder < 0 ? 0 : rawOrder,
+      isPrimary: json['is_primary'] as bool? ?? false,
+      altText: (json['alt_text'] as String?)?.trim().isEmpty == true
+          ? null
+          : (json['alt_text'] as String?)?.trim(),
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse('${json['created_at']}')
+          : null,
+      updatedAt: json['updated_at'] != null
+          ? DateTime.tryParse('${json['updated_at']}')
+          : null,
+    );
+  }
+
+  factory MasterProductImage.fromJson(Map<String, dynamic> json) {
+    final safeUrl = sanitizeUrlOrReference(json['image_url'] as String?) ?? '';
+    final rawOrder = (json['display_order'] as num?)?.toInt() ?? 0;
+    return MasterProductImage(
+      id: json['id'] as String? ?? '',
+      masterProductId: json['master_product_id'] as String? ?? '',
+      imageUrl: safeUrl,
+      displayOrder: rawOrder < 0 ? 0 : rawOrder,
+      isPrimary: json['is_primary'] as bool? ?? false,
+      altText: json['alt_text'] as String?,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse('${json['created_at']}')
+          : null,
+      updatedAt: json['updated_at'] != null
+          ? DateTime.tryParse('${json['updated_at']}')
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'master_product_id': masterProductId,
+        'image_url': imageUrl,
+        'display_order': displayOrder,
+        'is_primary': isPrimary,
+        'alt_text': altText,
+        'created_at': createdAt?.toIso8601String(),
+        'updated_at': updatedAt?.toIso8601String(),
+      };
+
+  MasterProductImage copyWith({
+    String? id,
+    String? masterProductId,
+    String? imageUrl,
+    int? displayOrder,
+    bool? isPrimary,
+    String? altText,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) {
+    return MasterProductImage(
+      id: id ?? this.id,
+      masterProductId: masterProductId ?? this.masterProductId,
+      imageUrl: imageUrl ?? this.imageUrl,
+      displayOrder: displayOrder ?? this.displayOrder,
+      isPrimary: isPrimary ?? this.isPrimary,
+      altText: altText ?? this.altText,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}
+
 class MasterProduct {
   const MasterProduct({
     required this.id,
@@ -725,6 +917,7 @@ class MasterProduct {
     this.ingredients,
     this.badge,
     this.imageUrl,
+    this.images = const [],
     this.searchTags = const [],
     this.isActive = true,
     this.isLiveCatalogItem = false,
@@ -751,7 +944,13 @@ class MasterProduct {
   final String? tagline;
   final String? ingredients;
   final String? badge;
+
+  /// Legacy single cover image URL retained for full backward compatibility.
   final String? imageUrl;
+
+  /// Phase 7.1 relational image gallery from `public.master_product_images`.
+  final List<MasterProductImage> images;
+
   final List<String> searchTags;
   final bool isActive;
   final bool isLiveCatalogItem;
@@ -761,6 +960,41 @@ class MasterProduct {
   double get defaultMrp => mrp;
   double get referencePrice => defaultPrice ?? mrp;
   String get description => contents;
+
+  /// All valid product images ordered deterministically by `display_order ASC`.
+  List<MasterProductImage> get orderedImages =>
+      images.isEmpty ? const [] : MasterProductImage.normalizeList(images);
+
+  /// Designated primary image record (falls back to first ordered image, or null).
+  MasterProductImage? get primaryImage {
+    final sorted = orderedImages;
+    if (sorted.isEmpty) return null;
+    for (final img in sorted) {
+      if (img.isPrimary) return img;
+    }
+    return sorted.first;
+  }
+
+  /// Primary HTTP(S) image URL suitable for rendering, falling back to the
+  /// legacy `master_products.image_url` column when gallery records are absent.
+  String? get primaryImageUrl =>
+      primaryImage?.networkUrl ?? sanitizeImageUrl(imageUrl);
+
+  /// All sanitized HTTP(S) image URLs in display order (falls back to legacy
+  /// [imageUrl] when [images] is empty).
+  List<String> get imageUrls {
+    final urls = <String>[];
+    for (final img in orderedImages) {
+      final safe = img.networkUrl;
+      if (safe != null) urls.add(safe);
+    }
+    if (urls.isNotEmpty) return List.unmodifiable(urls);
+    final legacy = sanitizeImageUrl(imageUrl);
+    return legacy == null ? const [] : List.unmodifiable([legacy]);
+  }
+
+  bool get hasImages =>
+      orderedImages.isNotEmpty || sanitizeImageUrl(imageUrl) != null;
 
   static String? sanitizeImageUrl(String? raw) {
     if (raw == null) return null;
@@ -787,9 +1021,14 @@ class MasterProduct {
     final mrpVal = (json['default_mrp'] as num?)?.toDouble() ?? 0;
     final priceVal = (json['default_price'] as num?)?.toDouble() ?? mrpVal;
     final rawTags = json['search_tags'];
+    final productId = json['id'] as String;
+    final parsedImages = MasterProductImage.parseSupabaseList(
+      json['master_product_images'] ?? json['images'],
+      fallbackProductId: productId,
+    );
 
     return MasterProduct(
-      id: json['id'] as String,
+      id: productId,
       slug: json['slug'] as String?,
       sku: json['sku'] as String?,
       barcode: json['barcode_ean'] as String?,
@@ -811,6 +1050,7 @@ class MasterProduct {
       ingredients: json['ingredients'] as String?,
       badge: json['badge'] as String?,
       imageUrl: sanitizeImageUrl(json['image_url'] as String?),
+      images: parsedImages,
       searchTags: rawTags is List
           ? rawTags.whereType<String>().toList()
           : const [],
@@ -819,7 +1059,11 @@ class MasterProduct {
     );
   }
 
-  MasterProduct copyWith({String? barcode}) {
+  MasterProduct copyWith({
+    String? barcode,
+    String? imageUrl,
+    List<MasterProductImage>? images,
+  }) {
     return MasterProduct(
       id: id,
       name: name,
@@ -840,7 +1084,10 @@ class MasterProduct {
       tagline: tagline,
       ingredients: ingredients,
       badge: badge,
-      imageUrl: imageUrl,
+      imageUrl: imageUrl ?? this.imageUrl,
+      images: images != null
+          ? MasterProductImage.normalizeList(images)
+          : this.images,
       searchTags: searchTags,
       isActive: isActive,
       isLiveCatalogItem: isLiveCatalogItem,
@@ -868,38 +1115,51 @@ class MasterProduct {
         'ingredients': ingredients,
         'badge': badge,
         'image_url': imageUrl,
+        'images': orderedImages.map((i) => i.toJson()).toList(),
         'search_tags': searchTags,
         'is_active': isActive,
         'is_live_catalog_item': isLiveCatalogItem,
       };
 
-  factory MasterProduct.fromJson(Map<String, dynamic> json) => MasterProduct(
-        id: json['id'] as String,
-        slug: json['slug'] as String?,
-        sku: json['sku'] as String?,
-        barcode: json['barcode_ean'] as String?,
-        categoryId: json['category_id'] as String?,
-        brandId: json['brand_id'] as String?,
-        name: json['name'] as String? ?? 'Unnamed Product',
-        brand: json['brand'] as String? ?? '',
-        category: json['category'] as String? ?? 'Groceries',
-        packSize: json['weight_label'] as String? ?? '',
-        netWeightValue: (json['net_weight_value'] as num?)?.toDouble(),
-        netWeightUnit: json['net_weight_unit'] as String?,
-        mrp: (json['default_mrp'] as num?)?.toDouble() ?? 0,
-        defaultPrice: (json['default_price'] as num?)?.toDouble(),
-        isVeg: json['is_veg'] as bool? ?? true,
-        tagline: json['tagline'] as String?,
-        contents: json['description'] as String? ?? '',
-        ingredients: json['ingredients'] as String?,
-        badge: json['badge'] as String?,
-        imageUrl: sanitizeImageUrl(json['image_url'] as String?),
-        searchTags:
-            (json['search_tags'] as List?)?.whereType<String>().toList() ??
-                const [],
-        isActive: json['is_active'] as bool? ?? true,
-        isLiveCatalogItem: json['is_live_catalog_item'] as bool? ?? false,
-      );
+  factory MasterProduct.fromJson(Map<String, dynamic> json) {
+    final productId = json['id'] as String;
+    final rawImages = json['images'] ?? json['master_product_images'];
+    final parsedImages = rawImages is List
+        ? MasterProductImage.normalizeList(
+            rawImages
+                .whereType<Map<String, dynamic>>()
+                .map(MasterProductImage.fromJson),
+          )
+        : const <MasterProductImage>[];
+    return MasterProduct(
+      id: productId,
+      slug: json['slug'] as String?,
+      sku: json['sku'] as String?,
+      barcode: json['barcode_ean'] as String?,
+      categoryId: json['category_id'] as String?,
+      brandId: json['brand_id'] as String?,
+      name: json['name'] as String? ?? 'Unnamed Product',
+      brand: json['brand'] as String? ?? '',
+      category: json['category'] as String? ?? 'Groceries',
+      packSize: json['weight_label'] as String? ?? '',
+      netWeightValue: (json['net_weight_value'] as num?)?.toDouble(),
+      netWeightUnit: json['net_weight_unit'] as String?,
+      mrp: (json['default_mrp'] as num?)?.toDouble() ?? 0,
+      defaultPrice: (json['default_price'] as num?)?.toDouble(),
+      isVeg: json['is_veg'] as bool? ?? true,
+      tagline: json['tagline'] as String?,
+      contents: json['description'] as String? ?? '',
+      ingredients: json['ingredients'] as String?,
+      badge: json['badge'] as String?,
+      imageUrl: sanitizeImageUrl(json['image_url'] as String?),
+      images: parsedImages,
+      searchTags:
+          (json['search_tags'] as List?)?.whereType<String>().toList() ??
+              const [],
+      isActive: json['is_active'] as bool? ?? true,
+      isLiveCatalogItem: json['is_live_catalog_item'] as bool? ?? false,
+    );
+  }
 }
 
 class ShopInventoryItem {

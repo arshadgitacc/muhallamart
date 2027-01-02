@@ -88,6 +88,17 @@ create table if not exists public.master_products (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.master_product_images (
+  id uuid primary key default gen_random_uuid(),
+  master_product_id uuid not null references public.master_products(id) on delete cascade,
+  image_url text not null check (length(btrim(image_url)) > 0),
+  display_order integer not null default 0 check (display_order >= 0),
+  is_primary boolean not null default false,
+  alt_text text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.shop_inventory (
   id uuid primary key default gen_random_uuid(),
   shop_id uuid not null references public.shops(id) on delete cascade,
@@ -170,12 +181,33 @@ create table if not exists public.order_issues (
 -- Indexes
 create index if not exists idx_shops_area on public.shops (lower(area_colony));
 create index if not exists idx_shops_coords on public.shops (latitude, longitude) where latitude is not null and longitude is not null;
+create unique index if not exists uq_master_product_images_one_primary on public.master_product_images (master_product_id) where is_primary = true;
+create unique index if not exists uq_master_product_images_product_url on public.master_product_images (master_product_id, image_url);
+create index if not exists idx_master_product_images_product_order on public.master_product_images (master_product_id, display_order asc, is_primary desc, created_at asc, id asc);
+create index if not exists idx_master_product_images_primary_lookup on public.master_product_images (master_product_id, is_primary desc, display_order asc);
 create index if not exists idx_inventory_shop_stocked on public.shop_inventory (shop_id, is_stocked);
 create index if not exists idx_orders_customer on public.orders (customer_id, placed_at desc);
 create index if not exists idx_orders_shop_status on public.orders (shop_id, status, placed_at desc);
 create index if not exists idx_orders_missing_alert on public.orders (shop_id, status) where status = 'missing_item_alert';
 create index if not exists idx_order_items_order on public.order_items (order_id);
 create index if not exists idx_status_logs_order on public.order_status_logs (order_id, created_at);
+
+create or replace function public.touch_master_product_images_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_master_product_images_updated_at on public.master_product_images;
+create trigger trg_master_product_images_updated_at
+  before update on public.master_product_images
+  for each row
+  execute function public.touch_master_product_images_updated_at();
 
 -- Return registered shops sorted by Haversine distance from user's foreground location
 create or replace function public.get_nearby_shops(
@@ -264,6 +296,7 @@ alter table public.profiles enable row level security;
 alter table public.addresses enable row level security;
 alter table public.shops enable row level security;
 alter table public.master_products enable row level security;
+alter table public.master_product_images enable row level security;
 alter table public.shop_inventory enable row level security;
 alter table public.orders enable row level security;
 alter table public.order_items enable row level security;
@@ -294,6 +327,9 @@ create policy "Owners manage own onboarding requests"
 
 create policy "Authenticated users read master catalog"
   on public.master_products for select to authenticated using (true);
+
+create policy "Authenticated users read master product images"
+  on public.master_product_images for select to authenticated using (true);
 
 create policy "Authenticated users read shop stock"
   on public.shop_inventory for select to authenticated using (true);

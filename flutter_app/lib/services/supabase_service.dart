@@ -265,12 +265,133 @@ class SupabaseService {
     return List<Map<String, dynamic>>.from(rows);
   }
 
-  Future<List<Map<String, dynamic>>> fetchShopInventory(String shopId) async {
+  static const String _masterProductImageColumns =
+      'id,master_product_id,image_url,display_order,is_primary,alt_text,'
+      'created_at,updated_at';
+
+  bool _isMissingImageRelationError(Object error) {
+    final lower = error.toString().toLowerCase();
+    return lower.contains('master_product_images') &&
+        (lower.contains('relationship') ||
+            lower.contains('does not exist') ||
+            lower.contains('schema cache') ||
+            lower.contains('pgrst200') ||
+            lower.contains('pgrst205'));
+  }
+
+  /// Fetches a single master product together with its ordered image gallery.
+  /// Falls back safely to legacy `master_products` columns if the Phase 7.1
+  /// migration has not yet been executed on the database.
+  Future<MasterProduct?> fetchMasterProductWithImages(String productId) async {
+    final id = productId.trim();
+    if (id.isEmpty) return null;
+    try {
+      final row = await _client
+          .from('master_products')
+          .select('*, master_product_images($_masterProductImageColumns)')
+          .eq('id', id)
+          .maybeSingle();
+      return row == null
+          ? null
+          : MasterProduct.fromSupabaseJson(Map<String, dynamic>.from(row));
+    } catch (e) {
+      if (!_isMissingImageRelationError(e)) rethrow;
+      final row = await _client
+          .from('master_products')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+      return row == null
+          ? null
+          : MasterProduct.fromSupabaseJson(Map<String, dynamic>.from(row));
+    }
+  }
+
+  /// Fetches all images for a master product in deterministic display order.
+  Future<List<MasterProductImage>> fetchMasterProductImages(
+    String masterProductId,
+  ) async {
+    final id = masterProductId.trim();
+    if (id.isEmpty) return const [];
     final rows = await _client
-        .from('shop_inventory')
-        .select('id, price, is_stocked, master_products(*)')
-        .eq('shop_id', shopId);
-    return List<Map<String, dynamic>>.from(rows);
+        .from('master_product_images')
+        .select(_masterProductImageColumns)
+        .eq('master_product_id', id)
+        .order('display_order', ascending: true)
+        .order('is_primary', ascending: false)
+        .order('created_at', ascending: true)
+        .order('id', ascending: true);
+    return MasterProductImage.parseSupabaseList(rows, fallbackProductId: id);
+  }
+
+  /// Efficiently fetches the primary image for a single master product.
+  Future<MasterProductImage?> fetchPrimaryMasterProductImage(
+    String masterProductId,
+  ) async {
+    final id = masterProductId.trim();
+    if (id.isEmpty) return null;
+    final row = await _client
+        .from('master_product_images')
+        .select(_masterProductImageColumns)
+        .eq('master_product_id', id)
+        .order('is_primary', ascending: false)
+        .order('display_order', ascending: true)
+        .order('created_at', ascending: true)
+        .order('id', ascending: true)
+        .limit(1)
+        .maybeSingle();
+    if (row == null) return null;
+    return MasterProductImage.fromSupabaseJson(
+      Map<String, dynamic>.from(row),
+      fallbackProductId: id,
+    );
+  }
+
+  /// Batch-fetches deterministically ordered images grouped by product UUID.
+  Future<Map<String, List<MasterProductImage>>> fetchImagesForMasterProducts(
+    List<String> productIds,
+  ) async {
+    final ids = productIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return const {};
+    final rows = await _client
+        .from('master_product_images')
+        .select(_masterProductImageColumns)
+        .inFilter('master_product_id', ids)
+        .order('display_order', ascending: true)
+        .order('is_primary', ascending: false)
+        .order('created_at', ascending: true)
+        .order('id', ascending: true);
+
+    final grouped = <String, List<MasterProductImage>>{};
+    for (final raw in List<Map<String, dynamic>>.from(rows)) {
+      final parsed = MasterProductImage.fromSupabaseJson(raw);
+      if (parsed == null || parsed.masterProductId.isEmpty) continue;
+      grouped.putIfAbsent(parsed.masterProductId, () => []).add(parsed);
+    }
+    return {
+      for (final entry in grouped.entries)
+        entry.key: MasterProductImage.normalizeList(entry.value),
+    };
+  }
+
+  Future<List<Map<String, dynamic>>> fetchShopInventory(String shopId) async {
+    try {
+      final rows = await _client
+          .from('shop_inventory')
+          .select(
+            'id, price, is_stocked, '
+            'master_products(*, master_product_images($_masterProductImageColumns))',
+          )
+          .eq('shop_id', shopId);
+      return List<Map<String, dynamic>>.from(rows);
+    } catch (e) {
+      if (!_isMissingImageRelationError(e)) rethrow;
+      final rows = await _client
+          .from('shop_inventory')
+          .select('id, price, is_stocked, master_products(*)')
+          .eq('shop_id', shopId);
+      return List<Map<String, dynamic>>.from(rows);
+    }
   }
 
   Future<void> toggleStock({

@@ -1001,6 +1001,7 @@ class OperationalCsvCodec {
         'ingredients',
         'badge',
         'image_url',
+        'images_json',
         'search_tags_json',
         'is_active',
         'is_live_catalog_item',
@@ -1026,6 +1027,7 @@ class OperationalCsvCodec {
             p.ingredients ?? '',
             p.badge ?? '',
             p.imageUrl ?? '',
+            jsonEncode(p.orderedImages.map((i) => i.toJson()).toList()),
             jsonEncode(p.searchTags),
             '${p.isActive}',
             '${p.isLiveCatalogItem}',
@@ -1180,6 +1182,7 @@ class OperationalCsvCodec {
             (row['ingredients'] ?? '').isEmpty ? null : row['ingredients'],
         badge: (row['badge'] ?? '').isEmpty ? null : row['badge'],
         imageUrl: MasterProduct.sanitizeImageUrl(row['image_url']),
+        images: _parseProductImagesJson(row['images_json']),
         searchTags: _parseStringListJson(row['search_tags_json']),
         isActive: (row['is_active'] ?? 'true') == 'true',
         isLiveCatalogItem: row['is_live_catalog_item'] == 'true',
@@ -1894,6 +1897,23 @@ class OperationalCsvCodec {
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
+  }
+
+  static List<MasterProductImage> _parseProductImagesJson(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return MasterProductImage.normalizeList(
+          decoded
+              .whereType<Map<String, dynamic>>()
+              .map(MasterProductImage.fromJson),
+        );
+      }
+    } catch (_) {
+      // Ignore malformed optional gallery column to preserve backward compatibility.
+    }
+    return const [];
   }
 
   static String _encodeTable(

@@ -69,9 +69,7 @@ class PurchoonyRepository extends ChangeNotifier {
                 ? SupabaseAuthDataSource()
                 : LocalDemoAuthDataSource()),
         _catalogDataSource = catalogDataSource ??
-            (SupabaseConfig.isCatalogueConfigured
-                ? SupabaseReadOnlyCatalogDataSource()
-                : const LocalDemoCatalogDataSource()),
+            PurchoonyRepository._createDefaultCatalogDataSource(),
         _operationalDataSource =
             operationalDataSource ?? LocalOperationalDataSource() {
     _seedDemoData();
@@ -88,6 +86,13 @@ class PurchoonyRepository extends ChangeNotifier {
   final CatalogDataSource _catalogDataSource;
   final OperationalDataSource _operationalDataSource;
   StreamSubscription<AuthEvent>? _authSubscription;
+
+  static CatalogDataSource _createDefaultCatalogDataSource() {
+    if (SupabaseConfig.isCatalogueConfigured) {
+      return SupabaseReadOnlyCatalogDataSource();
+    }
+    return const LocalDemoCatalogDataSource();
+  }
 
   bool _initialized = false;
   bool _seededDemoInitialized = false;
@@ -1677,18 +1682,126 @@ class PurchoonyRepository extends ChangeNotifier {
     }
   }
 
+  /// Returns all cached images for [productId] in deterministic display order.
+  List<MasterProductImage> imagesForProduct(String productId) {
+    final idx = masterProducts.indexWhere((p) => p.id == productId);
+    if (idx == -1) return const [];
+    return masterProducts[idx].orderedImages;
+  }
+
+  /// Returns the cached primary image for [productId], or `null` if none exist.
+  MasterProductImage? primaryImageForProduct(String productId) {
+    final idx = masterProducts.indexWhere((p) => p.id == productId);
+    if (idx == -1) return null;
+    return masterProducts[idx].primaryImage;
+  }
+
+  /// Fetches a single master product together with its ordered gallery images
+  /// and refreshes local cache while preserving shop-specific prices/stock.
+  Future<MasterProduct?> fetchProductWithImages(String productId) async {
+    final id = productId.trim();
+    if (id.isEmpty) return null;
+    final source = _catalogDataSource;
+    if (source is ProductImageCatalogDataSource) {
+      final imageSource = source as ProductImageCatalogDataSource;
+      final fetched = await imageSource.fetchProductById(id);
+      if (_disposed) return fetched;
+      if (fetched != null) {
+        final merged = _mergeCatalogProducts([fetched]);
+        if (merged) {
+          _schedulePersist();
+        }
+        notifyListeners();
+      }
+      return fetched;
+    }
+    final idx = masterProducts.indexWhere((p) => p.id == id);
+    return idx == -1 ? null : masterProducts[idx];
+  }
+
+  /// Fetches all images for [productId] in deterministic display order and
+  /// updates the cached product record in memory and operational snapshot.
+  Future<List<MasterProductImage>> fetchProductImages(String productId) async {
+    final id = productId.trim();
+    if (id.isEmpty) return const [];
+    final source = _catalogDataSource;
+    if (source is ProductImageCatalogDataSource) {
+      final imageSource = source as ProductImageCatalogDataSource;
+      final images = await imageSource.fetchProductImages(id);
+      if (_disposed) return images;
+      final normalized = MasterProductImage.normalizeList(images);
+      if (_replaceCachedProductImages(id, normalized)) {
+        _schedulePersist();
+        notifyListeners();
+      }
+      return normalized;
+    }
+    return imagesForProduct(id);
+  }
+
+  /// Efficiently retrieves the primary image for [productId] (single row).
+  Future<MasterProductImage?> fetchPrimaryProductImage(String productId) async {
+    final id = productId.trim();
+    if (id.isEmpty) return null;
+    final source = _catalogDataSource;
+    if (source is ProductImageCatalogDataSource) {
+      final imageSource = source as ProductImageCatalogDataSource;
+      return imageSource.fetchPrimaryProductImage(id);
+    }
+    return primaryImageForProduct(id);
+  }
+
+  bool _replaceCachedProductImages(
+    String productId,
+    List<MasterProductImage> images,
+  ) {
+    bool changed = false;
+    final masterIdx = masterProducts.indexWhere((p) => p.id == productId);
+    if (masterIdx != -1) {
+      masterProducts[masterIdx] = masterProducts[masterIdx].copyWith(
+        images: images,
+      );
+      changed = true;
+    }
+    _inventories.forEach((_, list) {
+      final invIdx = list.indexWhere((i) => i.product.id == productId);
+      if (invIdx != -1) {
+        final existing = list[invIdx];
+        list[invIdx] = ShopInventoryItem(
+          shopId: existing.shopId,
+          product: existing.product.copyWith(images: images),
+          price: existing.price,
+          isStocked: existing.isStocked,
+          isLowStock: existing.isLowStock,
+          isLooseWeight: existing.isLooseWeight,
+        );
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
   bool _mergeCatalogProducts(List<MasterProduct> incoming) {
     if (incoming.isEmpty) return false;
     bool changed = false;
 
     for (final rawProduct in incoming) {
       final existingIdx = masterProducts.indexWhere((p) => p.id == rawProduct.id);
-      final existingBarcode =
-          existingIdx != -1 ? masterProducts[existingIdx].barcode : null;
-      final product = (rawProduct.barcode == null || rawProduct.barcode!.isEmpty) &&
-              existingBarcode != null &&
-              existingBarcode.isNotEmpty
-          ? rawProduct.copyWith(barcode: existingBarcode)
+      final existing = existingIdx != -1 ? masterProducts[existingIdx] : null;
+      final existingBarcode = existing?.barcode;
+      final existingImages = existing?.images ?? const <MasterProductImage>[];
+      final preserveImages =
+          rawProduct.images.isEmpty && existingImages.isNotEmpty;
+      final product = ((rawProduct.barcode == null || rawProduct.barcode!.isEmpty) &&
+                  existingBarcode != null &&
+                  existingBarcode.isNotEmpty) ||
+              preserveImages
+          ? rawProduct.copyWith(
+              barcode: (rawProduct.barcode == null || rawProduct.barcode!.isEmpty)
+                  ? existingBarcode
+                  : rawProduct.barcode,
+              images: preserveImages ? existingImages : null,
+            )
           : rawProduct;
 
       if (existingIdx == -1) {
@@ -1715,22 +1828,30 @@ class PurchoonyRepository extends ChangeNotifier {
           changed = true;
         } else {
           // Refresh read-only product metadata while preserving shop price/stock
-          // and any locally linked barcode.
-          final existing = shopInv[invIdx];
-          final invBarcode = existing.product.barcode;
+          // and any locally linked barcode or gallery images.
+          final invItem = shopInv[invIdx];
+          final invBarcode = invItem.product.barcode;
+          final invImages = invItem.product.images;
+          final keepInvImages = product.images.isEmpty && invImages.isNotEmpty;
           final mergedForShop =
-              (product.barcode == null || product.barcode!.isEmpty) &&
-                      invBarcode != null &&
-                      invBarcode.isNotEmpty
-                  ? product.copyWith(barcode: invBarcode)
+              ((product.barcode == null || product.barcode!.isEmpty) &&
+                          invBarcode != null &&
+                          invBarcode.isNotEmpty) ||
+                      keepInvImages
+                  ? product.copyWith(
+                      barcode: (product.barcode == null || product.barcode!.isEmpty)
+                          ? invBarcode
+                          : product.barcode,
+                      images: keepInvImages ? invImages : null,
+                    )
                   : product;
           shopInv[invIdx] = ShopInventoryItem(
-            shopId: existing.shopId,
+            shopId: invItem.shopId,
             product: mergedForShop,
-            price: existing.price,
-            isStocked: existing.isStocked,
-            isLowStock: existing.isLowStock,
-            isLooseWeight: existing.isLooseWeight,
+            price: invItem.price,
+            isStocked: invItem.isStocked,
+            isLowStock: invItem.isLowStock,
+            isLooseWeight: invItem.isLooseWeight,
           );
         }
       }
