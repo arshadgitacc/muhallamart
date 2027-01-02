@@ -1,6 +1,8 @@
-/// Operational backend configuration (Auth, shops, orders).
-/// Kept unset in Phase 1 so all operational state remains safely local/demo
-/// until durable local storage (Phase 2) and Supabase migration (Phase 5).
+import 'package:flutter/foundation.dart';
+
+/// Operational backend configuration (shops, orders, inventory, carts).
+/// Kept unset so all operational state remains safely local until
+/// operational Supabase migration is explicitly approved in a later phase.
 class SupabaseConfig {
   static const String url = 'YOUR_SUPABASE_URL';
   static const String anonKey = 'YOUR_SUPABASE_ANON_KEY';
@@ -29,4 +31,47 @@ class SupabaseConfig {
       !catalogueUrl.contains('YOUR_SUPABASE_URL') &&
       cataloguePublishableKey.isNotEmpty &&
       !cataloguePublishableKey.contains('YOUR_SUPABASE_ANON_KEY');
+
+  /// Phase 6A opt-in switch for real Supabase Email OTP authentication.
+  /// Operational data (orders, carts, inventory, shops) stays strictly local.
+  /// Enable via `--dart-define=PURCHOONY_ENABLE_SUPABASE_AUTH=true`.
+  static const bool enableSupabaseAuth = bool.fromEnvironment(
+    'PURCHOONY_ENABLE_SUPABASE_AUTH',
+    defaultValue: false,
+  );
+
+  /// Supabase Auth URL (defaults to Purchoony2.0 project URL when omitted).
+  /// Override via `--dart-define=PURCHOONY_SUPABASE_AUTH_URL=...`.
+  static const String _authUrlOverride = String.fromEnvironment(
+    'PURCHOONY_SUPABASE_AUTH_URL',
+    defaultValue: '',
+  );
+
+  /// Supabase Auth publishable/anon key (defaults to catalogue publishable key).
+  /// Never place a `service_role` or secret key here.
+  static const String _authKeyOverride = String.fromEnvironment(
+    'PURCHOONY_SUPABASE_AUTH_PUBLISHABLE_KEY',
+    defaultValue: '',
+  );
+
+  static String get authUrl =>
+      _authUrlOverride.trim().isNotEmpty ? _authUrlOverride.trim() : catalogueUrl;
+
+  static String get authPublishableKey => _authKeyOverride.trim().isNotEmpty
+      ? _authKeyOverride.trim()
+      : cataloguePublishableKey;
+
+  static bool get isAuthConfigured =>
+      authUrl.startsWith('https://') &&
+      !authUrl.contains('YOUR_SUPABASE_URL') &&
+      authPublishableKey.isNotEmpty &&
+      !authPublishableKey.contains('YOUR_SUPABASE_ANON_KEY');
+
+  /// True only when real Supabase Email OTP Auth is explicitly opted in AND configured.
+  static bool get shouldUseSupabaseAuth =>
+      enableSupabaseAuth && isAuthConfigured;
+
+  /// Development-only Local Demo Auth guard.
+  /// Strictly hidden in release builds and whenever Supabase Auth mode is enabled.
+  static bool get allowLocalDemoAuth => !kReleaseMode && !enableSupabaseAuth;
 }

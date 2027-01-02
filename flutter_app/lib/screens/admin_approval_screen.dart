@@ -105,12 +105,16 @@ class _AdminApprovalScreenState extends State<AdminApprovalScreen> {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Purchoony Local Admin Panel',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                Text(
+                  widget.repo.isSupabaseAuthMode
+                      ? 'Purchoony Admin Panel'
+                      : 'Purchoony Local Admin Panel',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
                 Text(
-                  'Signed in as ${widget.repo.currentAccount?.email ?? "Admin"} (Local/Demo)',
+                  widget.repo.isSupabaseAuthMode
+                      ? 'Signed in as ${widget.repo.currentAccount?.email ?? "Admin"} (Verified Admin)'
+                      : 'Signed in as ${widget.repo.currentAccount?.email ?? "Admin"} (Local/Demo)',
                   style: const TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
                 ),
               ],

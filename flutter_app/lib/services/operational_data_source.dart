@@ -516,7 +516,10 @@ class InMemoryKeyValueStore implements OperationalKeyValueStore {
 abstract class OperationalDataSource {
   Future<OperationalLoadResult> loadOperationalState();
   Future<void> saveOperationalState(OperationalSnapshot snapshot);
-  Map<String, String> exportCsvBundle(OperationalSnapshot snapshot);
+  Map<String, String> exportCsvBundle(
+    OperationalSnapshot snapshot, {
+    bool includeLocalCredentials = true,
+  });
   CsvImportResult importCsvBundle(
     Map<String, String> csvTables, {
     OperationalSnapshot? baseDefaults,
@@ -599,8 +602,14 @@ class LocalOperationalDataSource implements OperationalDataSource {
   }
 
   @override
-  Map<String, String> exportCsvBundle(OperationalSnapshot snapshot) {
-    return OperationalCsvCodec.exportBundle(snapshot);
+  Map<String, String> exportCsvBundle(
+    OperationalSnapshot snapshot, {
+    bool includeLocalCredentials = true,
+  }) {
+    return OperationalCsvCodec.exportBundle(
+      snapshot,
+      includeLocalCredentials: includeLocalCredentials,
+    );
   }
 
   @override
@@ -618,21 +627,27 @@ class LocalOperationalDataSource implements OperationalDataSource {
 /// Lossless RFC-4180 CSV encoder/decoder mapping each operational entity
 /// to normalized relational CSV tables ready for future Supabase migration.
 class OperationalCsvCodec {
-  static Map<String, String> exportBundle(OperationalSnapshot snapshot) {
+  static Map<String, String> exportBundle(
+    OperationalSnapshot snapshot, {
+    bool includeLocalCredentials = true,
+  }) {
     final out = <String, String>{};
 
+    final profileHeaders = [
+      'id',
+      'email',
+      'full_name',
+      'phone',
+      'area_colony',
+      'role',
+      'app_role',
+      'auth_source',
+      'email_verified',
+      'owned_shop_id',
+      if (includeLocalCredentials) 'local_password',
+    ];
     out['profiles.csv'] = _encodeTable(
-      [
-        'id',
-        'email',
-        'full_name',
-        'phone',
-        'area_colony',
-        'role',
-        'email_verified',
-        'owned_shop_id',
-        'local_password',
-      ],
+      profileHeaders,
       snapshot.users.map((u) => [
             u.account.id,
             u.account.email,
@@ -640,9 +655,11 @@ class OperationalCsvCodec {
             u.account.phone,
             u.account.areaColony,
             u.account.role.name,
+            u.account.appRole.dbValue,
+            u.account.authSource.dbValue,
             '${u.account.emailVerified}',
             u.ownedShopId ?? '',
-            u.password,
+            if (includeLocalCredentials) u.password,
           ]),
     );
 
@@ -1245,6 +1262,21 @@ class OperationalCsvCodec {
         errors.add('profiles.csv: invalid role "$roleRaw" for $id');
         continue;
       }
+      final authSource = AccountAuthSourceCodec.fromDb(row['auth_source']);
+      final appRoleRaw = (row['app_role'] ?? '').trim().toLowerCase();
+      if (appRoleRaw == 'admin' && authSource == AccountAuthSource.supabaseAuth) {
+        errors.add(
+          'profiles.csv: admin role cannot be imported for supabase_auth user $id',
+        );
+        continue;
+      }
+      final baseRole =
+          roleRaw == 'shopkeeper' ? UserRole.shopkeeper : UserRole.customer;
+      final parsedAppRole = appRoleRaw.isEmpty
+          ? (baseRole == UserRole.shopkeeper
+              ? AppUserRole.shopkeeper
+              : AppUserRole.customer)
+          : AppUserRoleCodec.fromDb(appRoleRaw, fallback: baseRole);
       users.add(
         LocalUserRecord(
           account: AuthAccount(
@@ -1253,10 +1285,11 @@ class OperationalCsvCodec {
             fullName: row['full_name'] ?? '',
             phone: row['phone'] ?? '',
             areaColony: row['area_colony'] ?? '',
-            role: roleRaw == 'shopkeeper'
-                ? UserRole.shopkeeper
-                : UserRole.customer,
+            role: baseRole,
+            appRole: parsedAppRole,
+            authSource: authSource,
             emailVerified: row['email_verified'] == 'true',
+            isBackendVerifiedAdmin: false,
           ),
           password: row['local_password'] ?? '',
           ownedShopId: owned.isEmpty ? null : owned,

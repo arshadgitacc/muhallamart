@@ -2,6 +2,60 @@ import 'dart:math' as math;
 
 enum UserRole { customer, shopkeeper }
 
+/// Canonical authorization role including `admin`.
+/// `UserRole` is preserved for existing Customer/Shopkeeper UI compatibility.
+enum AppUserRole { customer, shopkeeper, admin }
+
+extension AppUserRoleCodec on AppUserRole {
+  String get dbValue => name;
+
+  UserRole toUserRole() {
+    switch (this) {
+      case AppUserRole.shopkeeper:
+        return UserRole.shopkeeper;
+      case AppUserRole.admin:
+        return UserRole.shopkeeper;
+      case AppUserRole.customer:
+        return UserRole.customer;
+    }
+  }
+
+  static AppUserRole fromDb(String? raw, {UserRole fallback = UserRole.customer}) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'admin':
+        return AppUserRole.admin;
+      case 'shopkeeper':
+        return AppUserRole.shopkeeper;
+      case 'customer':
+        return AppUserRole.customer;
+      default:
+        return fallback == UserRole.shopkeeper
+            ? AppUserRole.shopkeeper
+            : AppUserRole.customer;
+    }
+  }
+}
+
+/// Identifies where an authenticated identity originated so local demo accounts
+/// are never confused with or auto-linked to real Supabase Auth users.
+enum AccountAuthSource { localDemo, supabaseAuth }
+
+extension AccountAuthSourceCodec on AccountAuthSource {
+  String get dbValue {
+    switch (this) {
+      case AccountAuthSource.supabaseAuth:
+        return 'supabase_auth';
+      case AccountAuthSource.localDemo:
+        return 'local_demo';
+    }
+  }
+
+  static AccountAuthSource fromDb(String? raw) {
+    if (raw == 'supabase_auth') return AccountAuthSource.supabaseAuth;
+    return AccountAuthSource.localDemo;
+  }
+}
+
 enum ShopOnboardingStatus { none, pendingApproval, approved, rejected }
 
 extension ShopOnboardingStatusLabel on ShopOnboardingStatus {
@@ -54,7 +108,13 @@ class AuthAccount {
     required this.areaColony,
     required this.role,
     this.emailVerified = false,
-  });
+    AppUserRole? appRole,
+    this.authSource = AccountAuthSource.localDemo,
+    this.isBackendVerifiedAdmin = false,
+  }) : appRole = appRole ??
+            (role == UserRole.shopkeeper
+                ? AppUserRole.shopkeeper
+                : AppUserRole.customer);
 
   final String id;
   final String email;
@@ -63,6 +123,14 @@ class AuthAccount {
   String areaColony;
   UserRole role;
   bool emailVerified;
+  AppUserRole appRole;
+  final AccountAuthSource authSource;
+
+  /// True ONLY when confirmed from the server-side `profiles` / `user_roles`
+  /// record in Supabase Auth mode. Never trusted from local storage alone.
+  final bool isBackendVerifiedAdmin;
+
+  bool get isAdmin => appRole == AppUserRole.admin;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -71,20 +139,39 @@ class AuthAccount {
         'phone': phone,
         'area_colony': areaColony,
         'role': role.name,
+        'app_role': appRole.dbValue,
+        'auth_source': authSource.dbValue,
         'email_verified': emailVerified,
       };
 
-  factory AuthAccount.fromJson(Map<String, dynamic> json) => AuthAccount(
-        id: json['id'] as String,
-        email: json['email'] as String,
-        fullName: json['full_name'] as String? ?? '',
-        phone: json['phone'] as String? ?? '',
-        areaColony: json['area_colony'] as String? ?? '',
-        role: (json['role'] as String?) == 'shopkeeper'
-            ? UserRole.shopkeeper
-            : UserRole.customer,
-        emailVerified: json['email_verified'] as bool? ?? false,
-      );
+  factory AuthAccount.fromJson(Map<String, dynamic> json) {
+    final baseRole = (json['role'] as String?) == 'shopkeeper'
+        ? UserRole.shopkeeper
+        : UserRole.customer;
+    final authSource = AccountAuthSourceCodec.fromDb(json['auth_source'] as String?);
+    final parsedAppRole = AppUserRoleCodec.fromDb(
+      json['app_role'] as String?,
+      fallback: baseRole,
+    );
+    // Never trust a cached admin flag from local storage for Supabase accounts;
+    // backend verification must re-confirm admin authority on every session load.
+    final safeAppRole = (authSource == AccountAuthSource.supabaseAuth &&
+            parsedAppRole == AppUserRole.admin)
+        ? AppUserRole.customer
+        : parsedAppRole;
+    return AuthAccount(
+      id: json['id'] as String,
+      email: json['email'] as String,
+      fullName: json['full_name'] as String? ?? '',
+      phone: json['phone'] as String? ?? '',
+      areaColony: json['area_colony'] as String? ?? '',
+      role: baseRole,
+      emailVerified: json['email_verified'] as bool? ?? false,
+      appRole: safeAppRole,
+      authSource: authSource,
+      isBackendVerifiedAdmin: false,
+    );
+  }
 }
 
 class ShopOnboardingRequest {

@@ -14,8 +14,14 @@ import 'theme/purchoony_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Connects to Supabase automatically once URL & anon key are filled in.
-  if (SupabaseConfig.isConfigured) {
+  // Initialize Supabase for real Email OTP Auth when explicitly opted in,
+  // keeping operational tables local (`SupabaseConfig.isConfigured == false`).
+  if (SupabaseConfig.shouldUseSupabaseAuth) {
+    await Supabase.initialize(
+      url: SupabaseConfig.authUrl,
+      anonKey: SupabaseConfig.authPublishableKey,
+    );
+  } else if (SupabaseConfig.isConfigured) {
     await Supabase.initialize(
       url: SupabaseConfig.url,
       anonKey: SupabaseConfig.anonKey,
@@ -67,7 +73,7 @@ class _PurchoonyAppState extends State<PurchoonyApp> {
         Widget home;
         if (!_repo.isSignedIn || !_repo.isEmailVerified) {
           home = AuthScreen(repo: _repo);
-        } else if (_repo.currentAccount?.email.toLowerCase() == 'admin@purchoony.in') {
+        } else if (_repo.canAccessAdminPanel) {
           home = AdminApprovalScreen(
             repo: _repo,
             onExitAdminMode: () => _repo.signOut(),

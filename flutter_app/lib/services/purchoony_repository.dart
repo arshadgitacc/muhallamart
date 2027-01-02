@@ -1,14 +1,26 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config/supabase_config.dart';
 import '../models/models.dart';
+import 'auth_data_source.dart';
 import 'catalog_data_source.dart';
 import 'operational_data_source.dart';
 import 'scan_feedback.dart';
 import 'supabase_service.dart';
 
-enum EmailOtpPurpose { signup, login, recovery }
+export 'auth_data_source.dart'
+    show
+        AuthDataSource,
+        AuthEvent,
+        AuthEventType,
+        AuthIdentity,
+        AuthMode,
+        EmailOtpPurpose,
+        LocalDemoAuthDataSource,
+        SupabaseAuthDataSource,
+        SupabaseAuthGateway;
 
 class AuthActionResult {
   const AuthActionResult({
@@ -31,27 +43,109 @@ class PurchoonyRepository extends ChangeNotifier {
   PurchoonyRepository({
     CatalogDataSource? catalogDataSource,
     OperationalDataSource? operationalDataSource,
+    AuthDataSource? authDataSource,
+    AuthMode? authMode,
+    bool? allowLocalDemoAuth,
     bool autoLoadLiveCatalog = true,
-  })  : _catalogDataSource = catalogDataSource ??
+  })  : _authMode = authMode ??
+            authDataSource?.mode ??
+            (SupabaseConfig.shouldUseSupabaseAuth
+                ? AuthMode.supabaseAuth
+                : AuthMode.localDemo),
+        _allowLocalDemoAuth = allowLocalDemoAuth ??
+            ((authMode ??
+                        authDataSource?.mode ??
+                        (SupabaseConfig.shouldUseSupabaseAuth
+                            ? AuthMode.supabaseAuth
+                            : AuthMode.localDemo)) ==
+                    AuthMode.localDemo &&
+                !kReleaseMode),
+        _authDataSource = authDataSource ??
+            ((authMode ??
+                        (SupabaseConfig.shouldUseSupabaseAuth
+                            ? AuthMode.supabaseAuth
+                            : AuthMode.localDemo)) ==
+                    AuthMode.supabaseAuth
+                ? SupabaseAuthDataSource()
+                : LocalDemoAuthDataSource()),
+        _catalogDataSource = catalogDataSource ??
             (SupabaseConfig.isCatalogueConfigured
                 ? SupabaseReadOnlyCatalogDataSource()
                 : const LocalDemoCatalogDataSource()),
         _operationalDataSource =
             operationalDataSource ?? LocalOperationalDataSource() {
     _seedDemoData();
+    _subscribeToAuthEvents();
     if (autoLoadLiveCatalog) {
       loadLiveCatalog(reset: true);
     }
   }
 
+  final AuthMode _authMode;
+  final bool _allowLocalDemoAuth;
+  final AuthDataSource _authDataSource;
   final SupabaseService _supabase = SupabaseService();
   final CatalogDataSource _catalogDataSource;
   final OperationalDataSource _operationalDataSource;
+  StreamSubscription<AuthEvent>? _authSubscription;
 
   bool _initialized = false;
   bool _seededDemoInitialized = false;
   String? persistenceWarning;
+  String? authNoticeMessage;
+  Map<String, dynamic>? _pendingSupabaseSignUpMetadata;
   Future<void> _persistQueue = Future<void>.value();
+
+  AuthMode get authMode => _authMode;
+  bool get isSupabaseAuthMode => _authMode == AuthMode.supabaseAuth;
+  bool get isLocalDemoAuthAllowed =>
+      !isSupabaseAuthMode && _allowLocalDemoAuth && !kReleaseMode;
+  bool get isLocalDemoAccountActive =>
+      currentAccount?.authSource == AccountAuthSource.localDemo;
+
+  void clearAuthNotice() {
+    if (authNoticeMessage == null) return;
+    authNoticeMessage = null;
+    notifyListeners();
+  }
+
+  void _subscribeToAuthEvents() {
+    if (!isSupabaseAuthMode) return;
+    _authSubscription = _authDataSource.authEvents.listen(
+      (event) async {
+        if (_disposed) return;
+        switch (event.type) {
+          case AuthEventType.signedOut:
+            currentAccount = null;
+            ownedShopId = null;
+            _pendingSupabaseSignUpMetadata = null;
+            notifyListeners();
+            break;
+          case AuthEventType.sessionExpired:
+            currentAccount = null;
+            ownedShopId = null;
+            _pendingSupabaseSignUpMetadata = null;
+            authNoticeMessage = event.message ??
+                'Your session expired. Please sign in again with email OTP.';
+            notifyListeners();
+            break;
+          case AuthEventType.initialSession:
+          case AuthEventType.signedIn:
+          case AuthEventType.tokenRefreshed:
+          case AuthEventType.userUpdated:
+            final identity = event.identity;
+            if (identity != null) {
+              if (currentAccount?.id != identity.id) {
+                ownedShopId = null;
+              }
+              await _hydrateSupabaseIdentity(identity);
+            }
+            break;
+        }
+      },
+      onError: (_) {},
+    );
+  }
 
   bool get isInitialized => _initialized;
   Future<void> flushPersistence() => _persistQueue;
@@ -87,6 +181,8 @@ class PurchoonyRepository extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _authSubscription?.cancel();
+    _authDataSource.dispose();
     super.dispose();
   }
   final List<PurchoonyOrder> orders = [];
@@ -116,6 +212,23 @@ class PurchoonyRepository extends ChangeNotifier {
   bool get isSignedIn => currentAccount != null;
   bool get isEmailVerified => currentAccount?.emailVerified ?? false;
   UserRole get activeRole => currentAccount?.role ?? UserRole.customer;
+
+  /// Strictly gates Admin UI access:
+  /// - In Supabase Auth mode: requires backend-verified `admin` role + verified email.
+  /// - In Local Demo mode (dev only): requires `appRole == admin` on a local demo account.
+  /// Never relies on hardcoded email checks in production builds.
+  bool get canAccessAdminPanel {
+    final account = currentAccount;
+    if (account == null || !account.emailVerified) return false;
+    if (isSupabaseAuthMode) {
+      return account.authSource == AccountAuthSource.supabaseAuth &&
+          account.appRole == AppUserRole.admin &&
+          account.isBackendVerifiedAdmin;
+    }
+    return isLocalDemoAuthAllowed &&
+        account.authSource == AccountAuthSource.localDemo &&
+        account.appRole == AppUserRole.admin;
+  }
 
   ShopOnboardingRequest? get currentOnboardingRequest =>
       currentAccount == null ? null : _onboardingByOwnerId[currentAccount!.id];
@@ -191,6 +304,27 @@ class PurchoonyRepository extends ChangeNotifier {
         break;
     }
 
+    if (isSupabaseAuthMode && !_disposed) {
+      // Never restore a local demo account session in Supabase Auth mode.
+      currentAccount = null;
+      ownedShopId = null;
+      final restored = await _authDataSource.restoreSession();
+      if (_disposed) return;
+      if (restored != null) {
+        if (restored.isExpiredAt(DateTime.now().toUtc())) {
+          await _authDataSource.signOut();
+          authNoticeMessage =
+              'Your session expired. Please sign in again with email OTP.';
+        } else {
+          await _hydrateSupabaseIdentity(restored);
+        }
+      } else if (_authDataSource.isSessionExpired) {
+        await _authDataSource.signOut();
+        authNoticeMessage =
+            'Your session expired. Please sign in again with email OTP.';
+      }
+    }
+
     if (!_disposed) {
       notifyListeners();
     }
@@ -215,9 +349,16 @@ class PurchoonyRepository extends ChangeNotifier {
       areaColony: areaColony,
       userLocation: userLocation,
       maxRadiusKm: maxRadiusKm,
-      currentAccountEmail: currentAccount?.email.toLowerCase(),
-      ownedShopId: ownedShopId,
-      users: _localUsers.values.toList(),
+      currentAccountEmail:
+          currentAccount?.authSource == AccountAuthSource.localDemo
+              ? currentAccount?.email.toLowerCase()
+              : null,
+      ownedShopId: currentAccount?.authSource == AccountAuthSource.localDemo
+          ? ownedShopId
+          : null,
+      users: _localUsers.values
+          .where((u) => u.account.authSource == AccountAuthSource.localDemo)
+          .toList(),
       onboardingRequests: _onboardingByOwnerId.values.toList(),
       shops: List<KiranaShop>.from(shops),
       cachedProducts: cachedProducts,
@@ -262,8 +403,19 @@ class PurchoonyRepository extends ChangeNotifier {
           (u) => MapEntry(u.account.email.toLowerCase(), u),
         ),
       );
-    if (!SupabaseConfig.isConfigured && seededDemoAdmin != null) {
+    if (!isSupabaseAuthMode &&
+        !SupabaseConfig.isConfigured &&
+        seededDemoAdmin != null) {
       _localUsers.putIfAbsent('admin@purchoony.in', () => seededDemoAdmin);
+    }
+    // Upgrade legacy Phase 1-5B seeded demo admin record in local dev mode only.
+    if (!isSupabaseAuthMode && isLocalDemoAuthAllowed) {
+      final legacyDemoAdmin = _localUsers['admin@purchoony.in'];
+      if (legacyDemoAdmin != null &&
+          legacyDemoAdmin.account.id == 'demo-admin-1' &&
+          legacyDemoAdmin.account.authSource == AccountAuthSource.localDemo) {
+        legacyDemoAdmin.account.appRole = AppUserRole.admin;
+      }
     }
 
     _onboardingByOwnerId
@@ -355,9 +507,14 @@ class PurchoonyRepository extends ChangeNotifier {
       activeShopId = shops.first.id;
     }
 
+    if (isSupabaseAuthMode) {
+      // Never auto-restore or auto-link a local demo session when Supabase Auth is active.
+      return;
+    }
+
     final email = snapshot.currentAccountEmail?.toLowerCase();
     final matchedUser = email == null ? null : _localUsers[email];
-    if (matchedUser != null) {
+    if (matchedUser != null && isLocalDemoAuthAllowed) {
       currentAccount = matchedUser.account;
       final candidateShop = matchedUser.ownedShopId ?? snapshot.ownedShopId;
       ownedShopId = (candidateShop != null && shopIds.contains(candidateShop))
@@ -385,8 +542,14 @@ class PurchoonyRepository extends ChangeNotifier {
       addresses.isNotEmpty ||
       cartsByShop.isNotEmpty;
 
-  Map<String, String> exportOperationalCsvBundle() =>
-      _operationalDataSource.exportCsvBundle(buildOperationalSnapshot());
+  Map<String, String> exportOperationalCsvBundle({
+    bool? includeLocalCredentials,
+  }) =>
+      _operationalDataSource.exportCsvBundle(
+        buildOperationalSnapshot(),
+        includeLocalCredentials:
+            includeLocalCredentials ?? (!isSupabaseAuthMode && !kReleaseMode),
+      );
 
   Future<CsvImportResult> importOperationalCsvBundle(
     Map<String, String> csvTables, {
@@ -487,6 +650,45 @@ class PurchoonyRepository extends ChangeNotifier {
 
   String _generateDemoOtp() => fixedDemoOtp;
 
+  /// Sends a passwordless Email OTP (Supabase Auth mode primary flow).
+  /// Never exposes demo OTPs or allows self-registering as `admin`.
+  Future<AuthActionResult> sendPasswordlessEmailOtp({
+    required String email,
+    String? fullName,
+    String? phone,
+    String? areaColony,
+    UserRole role = UserRole.customer,
+    bool shouldCreateUser = true,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    authNoticeMessage = null;
+
+    if (isSupabaseAuthMode) {
+      final metadata = <String, dynamic>{
+        'role': role == UserRole.shopkeeper ? 'shopkeeper' : 'customer',
+        if (fullName != null && fullName.trim().isNotEmpty)
+          'full_name': fullName.trim(),
+        if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+        if (areaColony != null && areaColony.trim().isNotEmpty)
+          'area_colony': areaColony.trim(),
+      };
+      _pendingSupabaseSignUpMetadata = metadata;
+      final result = await _authDataSource.sendEmailOtp(
+        email: normalizedEmail,
+        shouldCreateUser: shouldCreateUser,
+        data: metadata,
+      );
+      notifyListeners();
+      return AuthActionResult(
+        success: result.success,
+        requiresOtp: result.requiresOtp,
+        message: result.message,
+      );
+    }
+
+    return sendEmailLoginOtp(normalizedEmail);
+  }
+
   Future<AuthActionResult> signUpWithEmail({
     required String email,
     required String password,
@@ -496,49 +698,24 @@ class PurchoonyRepository extends ChangeNotifier {
     required UserRole role,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        final res = await _supabase.signUpWithEmail(
-          email: normalizedEmail,
-          password: password,
-          fullName: fullName,
-          phone: phone,
-          areaColony: areaColony,
-          role: role,
-        );
-        currentAccount = AuthAccount(
-          id: res.user?.id ?? 'sb-${DateTime.now().millisecondsSinceEpoch}',
-          email: normalizedEmail,
-          fullName: fullName.trim(),
-          phone: phone.trim(),
-          areaColony: areaColony.trim(),
-          role: role,
-          emailVerified: res.session != null,
-        );
-        updateUserIdentity(
-          area: areaColony.trim(),
-          phone: phone.trim(),
-          name: fullName.trim(),
-        );
-        if (res.session != null) {
-          await _supabase.upsertProfile(
-            fullName: fullName,
-            email: normalizedEmail,
-            phone: phone,
-            areaColony: areaColony,
-            role: role,
-            emailVerified: true,
-          );
-          return const AuthActionResult(success: true);
-        }
-        return const AuthActionResult(
-          success: true,
-          requiresOtp: true,
-          message: 'Enter the 6-digit verification code sent to your email.',
-        );
-      } catch (e) {
-        return AuthActionResult(success: false, message: e.toString());
-      }
+    authNoticeMessage = null;
+
+    if (isSupabaseAuthMode) {
+      return sendPasswordlessEmailOtp(
+        email: normalizedEmail,
+        fullName: fullName,
+        phone: phone,
+        areaColony: areaColony,
+        role: role,
+        shouldCreateUser: true,
+      );
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     if (_localUsers.containsKey(normalizedEmail)) {
@@ -555,6 +732,10 @@ class PurchoonyRepository extends ChangeNotifier {
       phone: phone.trim(),
       areaColony: areaColony.trim(),
       role: role,
+      appRole: role == UserRole.shopkeeper
+          ? AppUserRole.shopkeeper
+          : AppUserRole.customer,
+      authSource: AccountAuthSource.localDemo,
       emailVerified: false,
     );
     _localUsers[normalizedEmail] = LocalUserRecord(
@@ -587,25 +768,21 @@ class PurchoonyRepository extends ChangeNotifier {
     UserRole? preferredRole,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        await _supabase.signInWithEmail(
-          email: normalizedEmail,
-          password: password,
-        );
-        await _hydrateSupabaseSession(fallbackRole: preferredRole);
-        return const AuthActionResult(success: true);
-      } catch (e) {
-        final msg = e.toString();
-        if (msg.toLowerCase().contains('email not confirmed')) {
-          return AuthActionResult(
-            success: false,
-            requiresOtp: true,
-            message: 'Please verify your email OTP before continuing.',
-          );
-        }
-        return AuthActionResult(success: false, message: msg);
-      }
+    authNoticeMessage = null;
+
+    if (isSupabaseAuthMode) {
+      return const AuthActionResult(
+        success: false,
+        message:
+            'Password login is disabled in Supabase OTP mode. Sign in with a 6-digit Email OTP.',
+      );
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     final record = _localUsers[normalizedEmail];
@@ -652,17 +829,26 @@ class PurchoonyRepository extends ChangeNotifier {
 
   Future<AuthActionResult> sendEmailLoginOtp(String email) async {
     final normalizedEmail = email.trim().toLowerCase();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        await _supabase.sendEmailSignInOtp(normalizedEmail);
-        return AuthActionResult(
-          success: true,
-          requiresOtp: true,
-          message: '6-digit sign-in OTP sent to $normalizedEmail.',
-        );
-      } catch (e) {
-        return AuthActionResult(success: false, message: e.toString());
-      }
+    authNoticeMessage = null;
+
+    if (isSupabaseAuthMode) {
+      final result = await _authDataSource.sendEmailOtp(
+        email: normalizedEmail,
+        shouldCreateUser: true,
+      );
+      notifyListeners();
+      return AuthActionResult(
+        success: result.success,
+        requiresOtp: result.requiresOtp,
+        message: result.message,
+      );
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     final record = _localUsers[normalizedEmail];
@@ -687,26 +873,23 @@ class PurchoonyRepository extends ChangeNotifier {
     required EmailOtpPurpose purpose,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        final type = purpose == EmailOtpPurpose.signup
-            ? OtpType.signup
-            : purpose == EmailOtpPurpose.recovery
-                ? OtpType.recovery
-                : OtpType.email;
-        if (purpose == EmailOtpPurpose.recovery) {
-          await _supabase.sendPasswordResetOtp(normalizedEmail);
-        } else {
-          await _supabase.resendEmailOtp(email: normalizedEmail, type: type);
-        }
-        return AuthActionResult(
-          success: true,
-          requiresOtp: true,
-          message: 'A new 6-digit OTP was sent to $normalizedEmail.',
-        );
-      } catch (e) {
-        return AuthActionResult(success: false, message: e.toString());
-      }
+    if (isSupabaseAuthMode) {
+      final result = await _authDataSource.resendEmailOtp(
+        email: normalizedEmail,
+        purpose: purpose,
+      );
+      return AuthActionResult(
+        success: result.success,
+        requiresOtp: result.requiresOtp,
+        message: result.message,
+      );
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     final otp = _generateDemoOtp();
@@ -726,33 +909,41 @@ class PurchoonyRepository extends ChangeNotifier {
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
     final token = code.trim();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        final otpType = purpose == EmailOtpPurpose.signup
-            ? OtpType.signup
-            : purpose == EmailOtpPurpose.recovery
-                ? OtpType.recovery
-                : OtpType.email;
-        await _supabase.verifyEmailOtp(
-          email: normalizedEmail,
-          token: token,
-          type: otpType,
+    authNoticeMessage = null;
+
+    if (isSupabaseAuthMode) {
+      final result = await _authDataSource.verifyEmailOtp(
+        email: normalizedEmail,
+        code: token,
+        purpose: purpose,
+      );
+      if (!result.success || result.identity == null) {
+        return AuthActionResult(
+          success: false,
+          message: result.message ?? 'Invalid or expired OTP code.',
         );
-        if (currentAccount != null) {
-          await _supabase.upsertProfile(
-            fullName: currentAccount!.fullName,
-            email: normalizedEmail,
-            phone: currentAccount!.phone,
-            areaColony: currentAccount!.areaColony,
-            role: currentAccount!.role,
-            emailVerified: true,
-          );
-        }
-        await _hydrateSupabaseSession();
-        return const AuthActionResult(success: true);
-      } catch (e) {
-        return AuthActionResult(success: false, message: e.toString());
       }
+      final identity = result.identity!;
+      // Isolate account switches: never carry previous user's shop ownership.
+      if (currentAccount?.id != identity.id) {
+        ownedShopId = null;
+      }
+
+      // Sync optional signup metadata to non-admin profile only when no role conflict exists.
+      final pendingMeta = _pendingSupabaseSignUpMetadata;
+      _pendingSupabaseSignUpMetadata = null;
+      await _hydrateSupabaseIdentity(
+        identity,
+        pendingProfileMeta: pendingMeta,
+      );
+      return const AuthActionResult(success: true);
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     final expected = _pendingOtpByEmail[normalizedEmail] ?? fixedDemoOtp;
@@ -787,17 +978,19 @@ class PurchoonyRepository extends ChangeNotifier {
 
   Future<AuthActionResult> sendForgotPasswordOtp(String email) async {
     final normalizedEmail = email.trim().toLowerCase();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        await _supabase.sendPasswordResetOtp(normalizedEmail);
-        return AuthActionResult(
-          success: true,
-          requiresOtp: true,
-          message: 'Password recovery OTP sent to $normalizedEmail.',
-        );
-      } catch (e) {
-        return AuthActionResult(success: false, message: e.toString());
-      }
+    if (isSupabaseAuthMode) {
+      return const AuthActionResult(
+        success: false,
+        message:
+            'No password needed — sign in directly using a 6-digit Email OTP.',
+      );
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     if (!_localUsers.containsKey(normalizedEmail)) {
@@ -823,21 +1016,19 @@ class PurchoonyRepository extends ChangeNotifier {
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
     final token = code.trim();
-    if (SupabaseConfig.isConfigured) {
-      try {
-        await _supabase.verifyRecoveryOtpAndSetPassword(
-          email: normalizedEmail,
-          token: token,
-          newPassword: newPassword,
-        );
-        await _hydrateSupabaseSession();
-        return const AuthActionResult(
-          success: true,
-          message: 'Password updated successfully.',
-        );
-      } catch (e) {
-        return AuthActionResult(success: false, message: e.toString());
-      }
+    if (isSupabaseAuthMode) {
+      return const AuthActionResult(
+        success: false,
+        message:
+            'Password reset is not used in passwordless Email OTP mode.',
+      );
+    }
+
+    if (!isLocalDemoAuthAllowed) {
+      return const AuthActionResult(
+        success: false,
+        message: 'Local demo authentication is disabled in this build.',
+      );
     }
 
     final expected = _pendingOtpByEmail[normalizedEmail] ?? fixedDemoOtp;
@@ -864,89 +1055,161 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
-    if (SupabaseConfig.isConfigured) {
-      await _supabase.signOut();
+    if (isSupabaseAuthMode) {
+      await _authDataSource.signOut();
     }
+    // Preserve all local operational data (orders, carts, addresses, shops).
     currentAccount = null;
     ownedShopId = null;
-    _schedulePersist();
+    _pendingOtpByEmail.clear();
+    _pendingSupabaseSignUpMetadata = null;
+    if (!isSupabaseAuthMode) {
+      _schedulePersist();
+    }
     notifyListeners();
   }
 
   void switchRole(UserRole nextRole) {
-    if (currentAccount == null) return;
-    currentAccount!.role = nextRole;
+    final account = currentAccount;
+    if (account == null) return;
+    // Admins cannot silently switch role; in Supabase Auth mode, roles are
+    // server-authoritative and cannot be changed client-side.
+    if (account.appRole == AppUserRole.admin || isSupabaseAuthMode) return;
+    account.role = nextRole;
+    account.appRole = nextRole == UserRole.shopkeeper
+        ? AppUserRole.shopkeeper
+        : AppUserRole.customer;
     _schedulePersist();
     notifyListeners();
   }
 
-  Future<void> _hydrateSupabaseSession({UserRole? fallbackRole}) async {
-    final user = _supabase.currentUser;
-    if (user == null) return;
-    final profile = await _supabase.fetchMyProfile();
-    final roleStr = (profile?['role'] as String?) ??
-        (user.userMetadata?['role'] as String?) ??
-        (fallbackRole?.name ?? 'customer');
-    final parsedRole =
-        roleStr == 'shopkeeper' ? UserRole.shopkeeper : UserRole.customer;
+  /// Hydrates a real Supabase Auth identity using the Supabase Auth UUID.
+  /// Never looks up or auto-links `_localUsers` demo accounts by email.
+  Future<void> _hydrateSupabaseIdentity(
+    AuthIdentity identity, {
+    Map<String, dynamic>? pendingProfileMeta,
+  }) async {
+    Map<String, dynamic>? profile;
+    try {
+      profile = await _authDataSource.fetchVerifiedProfile();
+    } catch (_) {
+      profile = null;
+    }
+
+    final hasBackendProfile = profile != null;
+    // Authoritative role resolution:
+    // ONLY `profiles.role == 'admin'` from the backend grants Admin access.
+    // Client metadata / email / cached JSON can NEVER grant Admin.
+    final serverRoleRaw = (profile?['role'] as String?)?.trim().toLowerCase();
+    final isBackendAdmin = serverRoleRaw == 'admin';
+
+    final AppUserRole resolvedAppRole;
+    if (isBackendAdmin) {
+      resolvedAppRole = AppUserRole.admin;
+    } else if (serverRoleRaw == 'shopkeeper') {
+      resolvedAppRole = AppUserRole.shopkeeper;
+    } else if (serverRoleRaw == 'customer') {
+      resolvedAppRole = AppUserRole.customer;
+    } else {
+      final metaRole = ((identity.userMetadata['role'] as String?) ??
+              (pendingProfileMeta?['role'] as String?) ??
+              'customer')
+          .trim()
+          .toLowerCase();
+      // Never honor 'admin' from user_metadata.
+      resolvedAppRole = metaRole == 'shopkeeper'
+          ? AppUserRole.shopkeeper
+          : AppUserRole.customer;
+    }
 
     final fullName = (profile?['full_name'] as String?) ??
-        (user.userMetadata?['full_name'] as String?) ??
-        customerName;
+        (identity.userMetadata['full_name'] as String?) ??
+        (pendingProfileMeta?['full_name'] as String?) ??
+        '';
     final phone = (profile?['phone'] as String?) ??
-        (user.userMetadata?['phone'] as String?) ??
-        customerPhone;
+        (identity.userMetadata['phone'] as String?) ??
+        (pendingProfileMeta?['phone'] as String?) ??
+        '';
     final area = (profile?['area_colony'] as String?) ??
-        (user.userMetadata?['area_colony'] as String?) ??
+        (identity.userMetadata['area_colony'] as String?) ??
+        (pendingProfileMeta?['area_colony'] as String?) ??
         areaColony;
 
+    // Create initial non-admin profile row if missing after OTP verification.
+    if (!hasBackendProfile &&
+        !isBackendAdmin &&
+        resolvedAppRole != AppUserRole.admin &&
+        identity.emailVerified) {
+      try {
+        await _authDataSource.upsertNonAdminProfile(
+          fullName: fullName,
+          email: identity.email,
+          phone: phone,
+          areaColony: area,
+          role: resolvedAppRole.toUserRole(),
+          emailVerified: true,
+        );
+      } catch (_) {
+        // Defer safely if `profiles` table isn't deployed yet in Phase 6A.
+      }
+    }
+
     currentAccount = AuthAccount(
-      id: user.id,
-      email: user.email ?? '',
-      fullName: fullName,
+      id: identity.id,
+      email: identity.email,
+      fullName: fullName.isNotEmpty ? fullName : identity.email.split('@').first,
       phone: phone,
       areaColony: area,
-      role: parsedRole,
-      emailVerified: user.emailConfirmedAt != null,
+      role: resolvedAppRole.toUserRole(),
+      appRole: resolvedAppRole,
+      authSource: AccountAuthSource.supabaseAuth,
+      emailVerified: identity.emailVerified,
+      isBackendVerifiedAdmin: isBackendAdmin,
     );
-    updateUserIdentity(area: area, phone: phone, name: fullName);
 
-    final reqRow = await _supabase.fetchMyShopOnboardingRequest();
-    if (reqRow != null) {
-      _onboardingByOwnerId[user.id] = ShopOnboardingRequest(
-        id: reqRow['id'] as String,
-        ownerId: user.id,
-        ownerEmail: (reqRow['owner_email'] as String?) ?? (user.email ?? ''),
-        shopName: reqRow['shop_name'] as String,
-        ownerName: reqRow['owner_name'] as String,
-        phone: reqRow['phone'] as String,
-        streetLandmark: reqRow['street_landmark'] as String,
-        areaColony: reqRow['area_colony'] as String,
-        openTime: (reqRow['open_time'] as String?) ?? '7:00 AM',
-        closeTime: (reqRow['close_time'] as String?) ?? '10:00 PM',
-        minOrderAmount: ((reqRow['min_order_amount'] as num?) ?? 0).toDouble(),
-        categories: List<String>.from(reqRow['categories'] ?? const []),
-        latitude: (reqRow['latitude'] as num?)?.toDouble(),
-        longitude: (reqRow['longitude'] as num?)?.toDouble(),
-        businessNotes: (reqRow['business_notes'] as String?) ?? '',
-        status: ShopOnboardingStatusLabel.fromDb(reqRow['status'] as String?),
-        adminNotes: reqRow['admin_notes'] as String?,
-        submittedAt: DateTime.tryParse('${reqRow['created_at']}') ?? DateTime.now(),
-        reviewedAt: reqRow['reviewed_at'] != null
-            ? DateTime.tryParse('${reqRow['reviewed_at']}')
-            : null,
-      );
+    // Never link local demo shops to real Supabase Auth UUIDs by email or name.
+    ownedShopId = null;
+
+    if (SupabaseConfig.isConfigured) {
+      try {
+        final reqRow = await _supabase.fetchMyShopOnboardingRequest();
+        if (reqRow != null) {
+          _onboardingByOwnerId[identity.id] = ShopOnboardingRequest(
+            id: reqRow['id'] as String,
+            ownerId: identity.id,
+            ownerEmail: (reqRow['owner_email'] as String?) ?? identity.email,
+            shopName: reqRow['shop_name'] as String,
+            ownerName: reqRow['owner_name'] as String,
+            phone: reqRow['phone'] as String,
+            streetLandmark: reqRow['street_landmark'] as String,
+            areaColony: reqRow['area_colony'] as String,
+            openTime: (reqRow['open_time'] as String?) ?? '7:00 AM',
+            closeTime: (reqRow['close_time'] as String?) ?? '10:00 PM',
+            minOrderAmount: ((reqRow['min_order_amount'] as num?) ?? 0).toDouble(),
+            categories: List<String>.from(reqRow['categories'] ?? const []),
+            latitude: (reqRow['latitude'] as num?)?.toDouble(),
+            longitude: (reqRow['longitude'] as num?)?.toDouble(),
+            businessNotes: (reqRow['business_notes'] as String?) ?? '',
+            status: ShopOnboardingStatusLabel.fromDb(reqRow['status'] as String?),
+            adminNotes: reqRow['admin_notes'] as String?,
+            submittedAt:
+                DateTime.tryParse('${reqRow['created_at']}') ?? DateTime.now(),
+            reviewedAt: reqRow['reviewed_at'] != null
+                ? DateTime.tryParse('${reqRow['reviewed_at']}')
+                : null,
+          );
+        }
+        final approvedShop = await _supabase.fetchMyApprovedShop();
+        if (approvedShop != null) {
+          ownedShopId = approvedShop['id'] as String;
+          activeShopId = ownedShopId!;
+        }
+      } catch (_) {}
     }
 
-    final approvedShop = await _supabase.fetchMyApprovedShop();
-    if (approvedShop != null) {
-      ownedShopId = approvedShop['id'] as String;
-      activeShopId = ownedShopId!;
-    } else {
-      ownedShopId = null;
+    if (!_disposed) {
+      notifyListeners();
     }
-    _schedulePersist();
-    notifyListeners();
   }
 
   void setUserLocation(UserLocation location) {
@@ -1138,8 +1401,19 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   Future<ShopOnboardingStatus> refreshShopOnboardingStatus() async {
-    if (SupabaseConfig.isConfigured) {
-      await _hydrateSupabaseSession();
+    if (isSupabaseAuthMode) {
+      final restored = await _authDataSource.restoreSession();
+      if (restored != null &&
+          !restored.isExpiredAt(DateTime.now().toUtc())) {
+        await _hydrateSupabaseIdentity(restored);
+      } else if (_authDataSource.isSessionExpired) {
+        await _authDataSource.signOut();
+        currentAccount = null;
+        ownedShopId = null;
+        authNoticeMessage =
+            'Your session expired. Please sign in again with email OTP.';
+        notifyListeners();
+      }
     }
     return onboardingStatus;
   }
@@ -1196,6 +1470,9 @@ class PurchoonyRepository extends ChangeNotifier {
       _onboardingByOwnerId.values.toList();
 
   Future<void> adminApproveShopRequest(String requestId, {String? adminNotes}) async {
+    if (isSupabaseAuthMode && !canAccessAdminPanel) {
+      throw StateError('Admin authorization required to approve shop requests.');
+    }
     ShopOnboardingRequest? targetReq;
     for (final req in _onboardingByOwnerId.values) {
       if (req.id == requestId) {
@@ -1254,6 +1531,9 @@ class PurchoonyRepository extends ChangeNotifier {
   }
 
   Future<void> adminRejectShopRequest(String requestId, {String? notes}) async {
+    if (isSupabaseAuthMode && !canAccessAdminPanel) {
+      throw StateError('Admin authorization required to reject shop requests.');
+    }
     ShopOnboardingRequest? targetReq;
     for (final req in _onboardingByOwnerId.values) {
       if (req.id == requestId) {
@@ -2414,6 +2694,8 @@ class PurchoonyRepository extends ChangeNotifier {
         phone: '+919999999999',
         areaColony: areaColony,
         role: UserRole.shopkeeper,
+        appRole: AppUserRole.admin,
+        authSource: AccountAuthSource.localDemo,
         emailVerified: true,
       ),
     );

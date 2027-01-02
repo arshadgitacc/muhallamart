@@ -11,6 +11,38 @@ class SupabaseService {
 
   User? get currentUser => _client.auth.currentUser;
 
+  Session? get currentSession => _client.auth.currentSession;
+
+  bool get isSessionExpired {
+    final expiresAt = currentSession?.expiresAt;
+    if (expiresAt == null) return false;
+    final nowEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    return nowEpoch >= expiresAt;
+  }
+
+  Stream<AuthState> get onAuthStateChange => _client.auth.onAuthStateChange;
+
+  /// Restores and refreshes an active session when it is close to expiry.
+  /// Returns `null` if no session exists or refresh fails.
+  Future<Session?> refreshSessionIfNeeded({
+    Duration refreshBuffer = const Duration(seconds: 60),
+  }) async {
+    final session = currentSession;
+    if (session == null) return null;
+    final expiresAt = session.expiresAt;
+    if (expiresAt == null) return session;
+    final nowEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    if (expiresAt - nowEpoch > refreshBuffer.inSeconds) {
+      return session;
+    }
+    try {
+      final refreshed = await _client.auth.refreshSession();
+      return refreshed.session;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<AuthResponse> signUpWithEmail({
     required String email,
     required String password,
@@ -26,7 +58,7 @@ class SupabaseService {
         'full_name': fullName.trim(),
         'phone': phone.trim(),
         'area_colony': areaColony.trim(),
-        'role': role.name,
+        'role': role == UserRole.shopkeeper ? 'shopkeeper' : 'customer',
       },
     );
     return res;
@@ -42,9 +74,38 @@ class SupabaseService {
     );
   }
 
+  /// Passwordless Email OTP sign-in / sign-up entry point.
+  /// Sanitizes user metadata so `admin` cannot be requested from the client.
+  Future<void> sendPasswordlessEmailOtp({
+    required String email,
+    bool shouldCreateUser = true,
+    Map<String, dynamic>? data,
+  }) {
+    Map<String, dynamic>? sanitized;
+    if (data != null && data.isNotEmpty) {
+      sanitized = Map<String, dynamic>.from(data);
+      final requestedRole = '${sanitized['role'] ?? ''}'.trim().toLowerCase();
+      if (requestedRole == 'admin') {
+        throw ArgumentError(
+          'Admin accounts cannot be self-registered from the client.',
+        );
+      }
+      if (requestedRole.isNotEmpty &&
+          requestedRole != 'customer' &&
+          requestedRole != 'shopkeeper') {
+        sanitized['role'] = 'customer';
+      }
+    }
+    return _client.auth.signInWithOtp(
+      email: email.trim().toLowerCase(),
+      shouldCreateUser: shouldCreateUser,
+      data: sanitized,
+    );
+  }
+
   Future<void> sendEmailSignInOtp(String email) {
     return _client.auth.signInWithOtp(
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       shouldCreateUser: false,
     );
   }
@@ -55,7 +116,7 @@ class SupabaseService {
     required OtpType type,
   }) {
     return _client.auth.verifyOTP(
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       token: token.trim(),
       type: type,
     );
@@ -67,12 +128,12 @@ class SupabaseService {
   }) async {
     await _client.auth.resend(
       type: type,
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
     );
   }
 
   Future<void> sendPasswordResetOtp(String email) {
-    return _client.auth.resetPasswordForEmail(email.trim());
+    return _client.auth.resetPasswordForEmail(email.trim().toLowerCase());
   }
 
   Future<UserResponse> verifyRecoveryOtpAndSetPassword({
@@ -81,7 +142,7 @@ class SupabaseService {
     required String newPassword,
   }) async {
     await _client.auth.verifyOTP(
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       token: token.trim(),
       type: OtpType.recovery,
     );
@@ -90,6 +151,9 @@ class SupabaseService {
 
   Future<void> signOut() => _client.auth.signOut();
 
+  /// Client-safe profile upsert that only allows `customer` or `shopkeeper`.
+  /// Admin roles must be granted server-side via SQL/service role and are
+  /// also protected by database triggers & RLS in `phase6_auth_role_schema_proposed.sql`.
   Future<void> upsertProfile({
     required String fullName,
     required String email,
@@ -100,11 +164,12 @@ class SupabaseService {
   }) async {
     final userId = _client.auth.currentUser?.id;
     if (userId == null) return;
+    final safeRole = role == UserRole.shopkeeper ? 'shopkeeper' : 'customer';
     await _client.from('profiles').upsert({
       'id': userId,
-      'role': role.name,
+      'role': safeRole,
       'full_name': fullName.trim(),
-      'email': email.trim(),
+      'email': email.trim().toLowerCase(),
       'email_verified': emailVerified,
       'phone': phone.trim(),
       'area_colony': areaColony.trim(),
